@@ -17,7 +17,7 @@ const Service = ({ ok, label }) => (
 
 export default function Dashboard() {
   const [d, setD] = useState(null);
-  const [live, setLive] = useState({ clients: [], online: 0, sessions_total: 0, updated_at: null });
+  const [live, setLive] = useState({ clients: [], online: 0, users_online_total: 0, updated_at: null });
   const [liveError, setLiveError] = useState(false);
   const { user } = useAuth();
   useEffect(() => {
@@ -86,7 +86,7 @@ export default function Dashboard() {
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             {live.online} {live.online === 1 ? "cliente online" : "clientes online"}
           </span>
-          <span className="text-slate-500">{live.sessions_total} {live.sessions_total === 1 ? "conexão" : "conexões"}</span>
+          <span className="text-slate-500">{live.users_online_total} {live.users_online_total === 1 ? "conexão" : "conexões"}</span>
           <span className="text-xs text-slate-500 ml-auto">
             {live.updated_at ? `Atualizado ${fmtDateTime(live.updated_at)}` : "Aguardando dados..."}
           </span>
@@ -114,7 +114,7 @@ export default function Dashboard() {
                   <div className="flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <p className="font-semibold truncate">{client.business_name}</p>
-                      <p className="text-xs text-slate-500 mt-1">{client.sessions} {client.sessions === 1 ? "sessão conectada" : "sessões conectadas"}</p>
+                      <p className="text-xs text-slate-500 mt-1">{client.users_online} {client.users_online === 1 ? "usuário conectado" : "usuários conectados"}</p>
                     </div>
                     <span className="shrink-0 inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" /> Online
@@ -125,7 +125,12 @@ export default function Dashboard() {
                       <>
                         <Music2 className="w-5 h-5 mt-0.5 shrink-0 text-primary" />
                         <div className="min-w-0">
-                          <p className="text-xs uppercase tracking-wide text-slate-500">{client.current.type === "ad" ? "Anúncio em reprodução" : "Música em reprodução"}</p>
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <p className="text-xs uppercase tracking-wide text-slate-500">{client.current.type === "ad" ? "Anúncio em reprodução" : "Música em reprodução"}</p>
+                            <span className="text-[10px] rounded-full px-2 py-0.5 bg-emerald-500/10 text-emerald-300">
+                              {client.connection === "buffering" ? "Carregando" : client.connection === "reconnecting" ? "Reconectando" : client.connection === "connecting" ? "Conectando" : "Ao vivo"}
+                            </span>
+                          </div>
                           <p className="font-medium text-sm break-words mt-1">{client.current.title}</p>
                           {client.current.artist && <p className="text-xs text-slate-400 mt-0.5">{client.current.artist}</p>}
                           {client.current.started_at && <p className="text-[11px] text-slate-500 mt-1">Início: {fmtDateTime(client.current.started_at)}</p>}
