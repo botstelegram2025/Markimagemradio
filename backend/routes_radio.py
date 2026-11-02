@@ -33,8 +33,12 @@ def media_url(fid):
 
 
 def ad_publication_order_key(ad):
-    """Mais recentemente publicado primeiro; compatível com anúncios antigos."""
-    return str(ad.get("published_at") or ad.get("approved_at") or ad.get("created_at") or "")
+    """Mais recente primeiro, usando criação como desempate e fallback legado."""
+    return (
+        str(ad.get("published_at") or ad.get("approved_at") or ad.get("created_at") or ""),
+        str(ad.get("created_at") or ""),
+        str(ad.get("id") or ""),
+    )
 
 
 async def pick_break(business_id, rules, dt):
