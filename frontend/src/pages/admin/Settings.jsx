@@ -107,7 +107,7 @@ export default function SettingsPage() {
             <Field label="Período de tolerância (dias)"><Input data-testid="settings-grace-days" type="number" value={s.grace_days} onChange={set("grace_days")} /></Field>
             <label className="flex items-center gap-3 text-sm"><Switch data-testid="settings-suspend-switch" checked={!!s.suspend_radio_when_overdue} onCheckedChange={set("suspend_radio_when_overdue")} />Suspender a rádio após a tolerância (os dados nunca são excluídos)</label>
             <Field label="Avisar vencimento de anúncios com antecedência (dias)"><Input type="number" value={s.expiry_alert_days} onChange={set("expiry_alert_days")} /></Field>
-            <Field label="Duração máxima da playlist (horas)"><Input type="number" value={s.playlist_max_hours} onChange={set("playlist_max_hours")} /></Field>
+            <Field label="Duração máxima da playlist (horas)" hint="Limite máximo do sistema: 48 horas. Após salvar, reconstrua a playlist."><Input data-testid="settings-playlist-max-hours" type="number" min={1} max={48} step={1} value={s.playlist_max_hours} onChange={set("playlist_max_hours")} /></Field>
           </div>
         </Panel>
         <Panel title="Geral">
