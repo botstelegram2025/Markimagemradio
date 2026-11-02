@@ -95,6 +95,26 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     localStorage.setItem("mk_ad_vol", String(adVolume));
   }, [volume, adVolume]);
 
+  useEffect(() => {
+    const sendPresence = () => {
+      const current = playing && item ? item : null;
+      api.post("/radio/presence", {
+        playing: Boolean(current),
+        connection: conn,
+        current_id: current?.id || null,
+        current_type: current?.type || null,
+        current_title: current?.title || "",
+        current_artist: current?.artist || "",
+        current_duration: Number(current?.duration) || 0,
+        current_started_at: current?.started_at || null,
+      }).catch(() => {});
+    };
+
+    sendPresence();
+    const timer = window.setInterval(sendPresence, 15000);
+    return () => window.clearInterval(timer);
+  }, [item, playing, conn]);
+
   const report = useCallback((type, message) => {
     api.post("/radio/event", { type, message, business_id: businessId }).catch(() => {});
   }, [businessId]);
