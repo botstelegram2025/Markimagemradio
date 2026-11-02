@@ -38,12 +38,12 @@ export default function Programming() {
   if (!d) return <Loading />;
   return (
     <div className="space-y-6">
-      <PageHeader title="Programação da rádio" subtitle="Playlist ativa de até 12 horas: pacote mais recente primeiro, completada com pacotes anteriores sem duplicar faixas.">
+      <PageHeader title="Programação da rádio" subtitle="Playlist ativa de até 48 horas: pacote mais recente primeiro, completada com pacotes anteriores sem duplicar faixas.">
         <Button data-testid="playlist-rebuild-btn" variant="secondary" onClick={rebuild}><RefreshCw className="w-4 h-4 mr-1" />Reconstruir playlist</Button>
       </PageHeader>
       <div className="grid sm:grid-cols-3 gap-4">
         <StatCard testid="playlist-version" label="Versão ativa" value={d.playlist ? `v${d.playlist.version}` : "—"} hint={d.playlist?.reason} />
-        <StatCard testid="playlist-duration" label="Duração total" value={d.playlist ? fmtDur(d.playlist.total_duration) : "—"} hint="Limite: 12h" />
+        <StatCard testid="playlist-duration" label="Duração total" value={d.playlist ? fmtDur(d.playlist.total_duration) : "—"} hint="Limite máximo: 48h" />
         <StatCard testid="playlist-tracks" label="Faixas" value={d.items.length} />
       </div>
       <Panel title="Ouvir a rádio de um estabelecimento (monitoramento)">
