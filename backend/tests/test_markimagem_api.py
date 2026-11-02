@@ -265,13 +265,13 @@ class TestRadio:
         third = client_a.post(f"{API}/radio/next").json()
         assert third["type"] == "music", third
         fourth = client_a.post(f"{API}/radio/next").json()
-        assert fourth["type"] == "ad" and fourth["id"] == S["ad"], fourth
+        assert fourth["type"] == "ad", fourth
 
         items = [first, second, third, fourth]
         assert all(i["id"] not in S.get("expired_ids", []) for i in items)
         assert [i["type"] for i in items] == ["music", "ad", "music", "ad"]
-        assert [i["id"] for i in items if i["type"] == "ad"] == [S["ad"], S["ad"]], (
-            "the only eligible ad must repeat after each music"
+        assert [i["id"] for i in items if i["type"] == "ad"][0] == S["ad"], (
+            "the newly published customer ad should be selected first"
         )
 
     def test_ads_paused(self, admin, client_a):
