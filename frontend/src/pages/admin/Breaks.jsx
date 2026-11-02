@@ -69,6 +69,8 @@ export default function Breaks() {
           <p className="text-lg font-semibold">1 música + 1 anúncio</p>
           <p className="text-sm text-slate-300 leading-relaxed">
             A cada música, a rádio tenta reproduzir exatamente um anúncio antes da próxima música.
+            O anúncio entra nos segundos finais da música, que continua tocando em volume baixo.
+            Quando o anúncio termina, a música restante é encerrada junto e a próxima faixa começa.
             Quando houver vários anúncios válidos, eles serão alternados em fila, começando pelo mais
             recentemente publicado. Ao chegar ao fim da fila, a sequência recomeça.
           </p>
