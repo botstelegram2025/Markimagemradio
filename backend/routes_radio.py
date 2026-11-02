@@ -150,6 +150,12 @@ async def advance(business_id):
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
+    if state.get("sequence_version") != "music_ad_v1":
+        # Zera contadores e filas do modelo antigo apenas na primeira execução
+        # após a atualização, para iniciar com música e seguir o novo ciclo.
+        state["songs_since_break"] = 0
+        state["ad_queue"] = []
+        state["sequence_version"] = "music_ad_v1"
     item = None
 
     # Ciclo fixo: uma música e, na transição seguinte, um anúncio.
