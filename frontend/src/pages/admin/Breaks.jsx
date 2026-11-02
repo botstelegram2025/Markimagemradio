@@ -63,9 +63,8 @@ export default function Breaks() {
         <div className="space-y-6">
           <Panel title="Fila única de anúncios">
             <p className="text-sm text-slate-400 leading-relaxed">
-              Todos os anúncios elegíveis têm a mesma prioridade. A reprodução segue automaticamente a data de publicação:
-              o anúncio publicado mais recentemente toca primeiro; os demais mantêm a ordem cronológica da fila.
-              Frequência máxima, horários e limites dos intervalos continuam sendo respeitados.
+              Todos os anúncios elegíveis entram em uma fila única. O mais recentemente publicado toca primeiro;
+              os anteriores seguem em ordem cronológica. Frequência máxima, horários e limites dos intervalos continuam sendo respeitados.
             </p>
           </Panel>
           <Panel title="Intensidade e pausas">
