@@ -155,7 +155,7 @@ export function ClientLayout() {
   if (!user) return <Navigate to="/login" replace />;
   if (user.role !== "cliente") return <Navigate to="/admin" replace />;
   return (
-    <RadioProvider>
+    <RadioProvider enableAdOverlap>
       <Shell items={CLIENT_NAV} topExtra={<MiniPlayer />} />
     </RadioProvider>
   );
