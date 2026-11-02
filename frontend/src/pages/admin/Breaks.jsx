@@ -16,12 +16,10 @@ export default function Breaks() {
   const [r, setR] = useState(null);
   const [biz, setBiz] = useState("");
   const [clients, setClients] = useState([]);
-  const [cats, setCats] = useState([]);
   const { user } = useAuth();
   const canEdit = user.role === "superadmin";
   useEffect(() => {
     api.get("/admin/clients").then((x) => setClients(x.data));
-    api.get("/categories").then((x) => setCats(x.data));
   }, []);
   useEffect(() => {
     setR(null);
@@ -63,16 +61,11 @@ export default function Breaks() {
           </div>
         </Panel>
         <div className="space-y-6">
-          <Panel title="Ordem e prioridades">
-            <div className="space-y-4">
-              <Field label="Ordem de reprodução"><NativeSelect testid="breaks-order-select" value={r.order} onChange={(v) => setR({ ...r, order: v })}><option value="priority">Por prioridade</option><option value="rotation">Rodízio (menos tocado primeiro)</option><option value="random">Aleatória</option></NativeSelect></Field>
-              <Field label="Categorias prioritárias">
-                <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">{cats.map((c) => {
-                  const on = (r.priority_categories || []).includes(c.id);
-                  return <button type="button" key={c.id} onClick={() => setR({ ...r, priority_categories: on ? r.priority_categories.filter((x) => x !== c.id) : [...(r.priority_categories || []), c.id] })} className={`px-2.5 py-1 rounded-full text-xs border ${on ? "bg-primary border-primary text-white" : "border-border text-slate-400"}`}>{c.name}</button>;
-                })}</div>
-              </Field>
-            </div>
+          <Panel title="Fila única de anúncios">
+            <p className="text-sm text-slate-400 leading-relaxed">
+              Todos os anúncios elegíveis entram em uma fila única. O mais recentemente publicado toca primeiro;
+              os anteriores seguem em ordem cronológica. Frequência máxima, horários e limites dos intervalos continuam sendo respeitados.
+            </p>
           </Panel>
           <Panel title="Intensidade e pausas">
             <div className="space-y-4">

@@ -112,7 +112,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
   if (!adId) return null;
   const set = (k, v) => setAd({ ...ad, [k]: v });
   const save = async (silent) => {
-    const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", frequency_per_hour: Number(ad.frequency_per_hour), priority: Number(ad.priority), reason: "Edição no editor" };
+    const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", frequency_per_hour: Number(ad.frequency_per_hour), reason: "Edição no editor" };
     const { data } = await api.patch(`/admin/ads/${ad.id}`, body);
     setAd(data);
     if (!silent) toast.success("Rascunho salvo");
@@ -170,7 +170,6 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <Field label="Título"><Input data-testid="ad-title-input" value={ad.title} onChange={(e) => set("title", e.target.value)} /></Field>
                   <Field label="Cliente"><NativeSelect testid="ad-client-select" value={ad.business_id || ""} onChange={(v) => set("business_id", v || null)}><option value="">Todas as rádios (institucional)</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect></Field>
                   <Field label="Categoria"><NativeSelect testid="ad-category-select" value={ad.category_id || ""} onChange={(v) => set("category_id", v)}><option value="">—</option>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect></Field>
-                  <Field label="Prioridade (1-5)"><Input type="number" min={1} max={5} value={ad.priority} onChange={(e) => set("priority", e.target.value)} /></Field>
                 </div>
                 <CopyAssistant businessName={ad.business_name} onText={(t) => set("text", t)} />
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>
@@ -272,11 +271,11 @@ export default function Ads() {
           <NativeSelect testid="ads-category-filter" value={f.category_id} onChange={(v) => setF({ ...f, category_id: v })}><option value="">Todas as categorias</option>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect>
         </div>
         {!rows ? <Loading /> : rows.length === 0 ? <Empty>Nenhum anúncio.</Empty> : (
-          <Table cols={["Título", "Cliente", "Categoria", "Período", "Prioridade", "Execuções", "Status"]} testid="ads-table">
+          <Table cols={["Título", "Cliente", "Categoria", "Período", "Execuções", "Status"]} testid="ads-table">
             {rows.map((a) => (
               <tr key={a.id} className="hover:bg-secondary/40 cursor-pointer" onClick={() => setEdit(a.id)} data-testid={`ad-row-${a.id}`}>
                 <Td className="font-semibold">{a.title}{a.audio_provisional && <span className="ml-2 text-[10px] text-amber-300">PROVISÓRIA</span>}</Td><Td className="text-slate-400">{a.business_name}</Td><Td>{catName(a.category_id)}</Td>
-                <Td className="whitespace-nowrap">{fmtDate(a.start_date)} – {fmtDate(a.end_date)}</Td><Td>{a.priority}</Td><Td>{a.play_count || 0}</Td><Td><StatusBadge status={a.status} /></Td>
+                <Td className="whitespace-nowrap">{fmtDate(a.start_date)} – {fmtDate(a.end_date)}</Td><Td>{a.play_count || 0}</Td><Td><StatusBadge status={a.status} /></Td>
               </tr>
             ))}
           </Table>

@@ -61,7 +61,7 @@ CATEGORIES = ["Açougue", "Mercearia", "Padaria", "FLV — frutas, legumes e ver
 PLANS = [
     ("Plano Essencial", "Rádio personalizada com anúncios essenciais.", 3, 2, True),
     ("Plano Comercial", "Mais anúncios e solicitações para o comércio ativo.", 8, 6, True),
-    ("Plano Premium", "Programação completa, prioridade e intervalos personalizados.", 20, 15, False),
+    ("Plano Premium", "Programação completa e intervalos personalizados.", 20, 15, False),
     ("Plano Personalizado", "Condições sob medida definidas pela MarkImagem.", 0, 0, True),
 ]
 

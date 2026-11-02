@@ -435,10 +435,19 @@ async def ad_maintenance():
 
     async for ad in db.ads.find({"status": {"$in": ["agendado", "aprovado"]}}, P):
         if not ad.get("start_date") or ad["start_date"] <= today:
-            await db.ads.update_one({"id": ad["id"]}, {"$set": {"status": "em_veiculacao"},
+            started_at = now_iso()
+            set_fields = {"status": "em_veiculacao", "updated_at": started_at}
+            if not ad.get("published_at"):
+                # Agendados recebem a data real de início; anúncios legados preservam
+                # a ordem histórica por aprovação/criação quando esse dado existe.
+                set_fields["published_at"] = (
+                    started_at if ad.get("status") == "agendado"
+                    else ad.get("approved_at") or ad.get("created_at") or started_at
+                )
+            await db.ads.update_one({"id": ad["id"]}, {"$set": set_fields,
                                                        "$push": {"history": {"status": "em_veiculacao", "by": "sistema",
                                                                              "note": "Início da veiculação",
-                                                                             "at": now_iso()}}})
+                                                                             "at": started_at}}})
             out["started"] += 1
     limit = (local_now().date() + timedelta(days=int(s["expiry_alert_days"]))).isoformat()
     async for ad in db.ads.find({"status": {"$in": list(AD_PLAYABLE)}, "end_date": {"$gte": today, "$lte": limit},
