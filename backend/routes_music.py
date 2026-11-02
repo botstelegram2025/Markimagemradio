@@ -190,7 +190,7 @@ async def upload_zip(file: UploadFile = File(...), genre: str = Form(""), packag
     finally:
         zf.close()
 
-    name = package_name or re.sub(r"\\.zip$", "", file.filename or "Pacote", flags=re.I)
+    name = package_name or re.sub(r"\.zip$", "", file.filename or "Pacote", flags=re.I)
     return await finalize_package(pkg_id, name, "zip", results, user)
 
 
