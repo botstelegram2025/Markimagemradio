@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta
 
+from music_selection import shuffled_track_ids, take_next_eligible_track
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
@@ -83,6 +85,7 @@ async def next_track(state, rules, dt, business_id):
 
     if state.get("playlist_id") != pl["id"]:
         state["playlist_id"], state["pos"] = pl["id"], 0
+        state["music_queue"] = []
 
     items = pl["items"]
     n = len(items)
@@ -115,28 +118,25 @@ async def next_track(state, rules, dt, business_id):
     ).to_list(50000)
     recent_ids = {r["ref_id"] for r in recent if r.get("ref_id")}
 
-    genre_fallback = None
-    start_pos = int(state.get("pos", 0)) % n
+    # Cada estabelecimento mantém sua própria ordem aleatória. O baralho só é
+    # renovado quando todas as faixas ativas da playlist já foram selecionadas.
+    # Faixas tocadas nas últimas três horas ficam aguardando e não são descartadas.
+    active_ids = [track_id for track_id in items if track_id in tracks]
+    queue = [
+        track_id for track_id in (state.get("music_queue") or [])
+        if track_id in tracks
+    ]
+    queued_ids = set(queue)
+    missing_ids = [track_id for track_id in active_ids if track_id not in queued_ids]
+    if missing_ids:
+        queue.extend(shuffled_track_ids(missing_ids))
+    if not queue and active_ids:
+        queue = shuffled_track_ids(active_ids)
 
-    for step in range(n):
-        idx = (start_pos + step) % n
-        track = tracks.get(items[idx])
-        if not track or track["id"] in recent_ids:
-            continue
-
-        if genres and track.get("genre") not in genres:
-            genre_fallback = genre_fallback or (idx, track)
-            continue
-
-        state["pos"] = (idx + 1) % n
-        state.pop("_wait_for_tracks_3h", None)
-        return track, state
-
-    # Se não houver faixa do gênero no horário, usa a primeira faixa elegível
-    # na ordem da playlist, como fallback da regra anterior.
-    if genre_fallback:
-        idx, track = genre_fallback
-        state["pos"] = (idx + 1) % n
+    track = take_next_eligible_track(queue, tracks, recent_ids, genres)
+    state["music_queue"] = queue
+    if track:
+        state["pos"] = (items.index(track["id"]) + 1) % n
         state.pop("_wait_for_tracks_3h", None)
         return track, state
 
