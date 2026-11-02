@@ -30,6 +30,15 @@ NOID = {"_id": 0}
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 
+# Cookies usam configuração segura por padrão para produção HTTPS.
+# Em desenvolvimento HTTP local, configure COOKIE_SECURE=false e COOKIE_SAMESITE=lax.
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true").strip().lower() in ("1", "true", "yes", "on")
+COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "none").strip().lower()
+if COOKIE_SAMESITE not in ("lax", "strict", "none"):
+    raise RuntimeError("COOKIE_SAMESITE deve ser lax, strict ou none")
+if COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    raise RuntimeError("COOKIE_SAMESITE=none exige COOKIE_SECURE=true")
+
 ROLE_SUPER = "superadmin"
 ROLE_OPER = "operador"
 ROLE_CLIENT = "cliente"
@@ -80,10 +89,10 @@ def make_token(user_id: str, kind: str, minutes: int) -> str:
 
 
 def set_auth_cookies(response, user_id: str):
-    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True, secure=True,
-                        samesite="none", max_age=7200, path="/")
+    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True,
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=7200, path="/")
     response.set_cookie("refresh_token", make_token(user_id, "refresh", 60 * 24 * 7), httponly=True,
-                        secure=True, samesite="none", max_age=604800, path="/")
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=604800, path="/")
 
 
 def public_user(u: dict) -> dict:
@@ -129,52 +138,58 @@ async def client_business(user: dict) -> dict:
     return biz
 
 
-# ---------- object storage ----------
-STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
-_storage_key = None
+# ---------- local object storage ----------
+from pathlib import Path as _Path
+
+LOCAL_STORAGE_DIR = _Path(os.environ.get(
+    "LOCAL_STORAGE_DIR", "/opt/markimagemradio-novo/storage"
+)).resolve()
+_storage_ready = False
 _cache: "OrderedDict[str, tuple]" = OrderedDict()
 _CACHE_MAX = 15
 
 
 def init_storage(force=False):
-    global _storage_key
-    if _storage_key and not force:
-        return _storage_key
-    r = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": os.environ["EMERGENT_LLM_KEY"]}, timeout=30)
-    r.raise_for_status()
-    _storage_key = r.json()["storage_key"]
-    return _storage_key
+    global _storage_ready
+    LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    if not LOCAL_STORAGE_DIR.is_dir():
+        raise RuntimeError("O caminho de armazenamento local não é uma pasta")
+    _storage_ready = True
+    return str(LOCAL_STORAGE_DIR)
+
+
+def _local_path(path):
+    candidate = (LOCAL_STORAGE_DIR / path).resolve()
+    if candidate != LOCAL_STORAGE_DIR and LOCAL_STORAGE_DIR not in candidate.parents:
+        raise ValueError("Caminho de arquivo inválido")
+    return candidate
 
 
 def _put(path, data, ct):
-    for attempt in range(2):
-        r = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": init_storage(attempt == 1),
-                         "Content-Type": ct}, data=data, timeout=180)
-        if r.status_code == 404 and attempt == 0:
-            continue
-        r.raise_for_status()
-        return r.json()
+    target = _local_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_bytes(data)
+    temp.replace(target)
+    return {"path": path}
 
 
 def _get(path):
-    for attempt in range(2):
-        r = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": init_storage(attempt == 1)},
-                         timeout=120)
-        if r.status_code == 404 and attempt == 0:
-            continue
-        r.raise_for_status()
-        return r.content, r.headers.get("Content-Type", "application/octet-stream")
+    target = _local_path(path)
+    data = target.read_bytes()
+    return data, "application/octet-stream"
 
 
 async def store_file(kind: str, data: bytes, content_type: str, ext: str, filename: str = "",
                      business_id=None, uploaded_by=None) -> dict:
     fid = new_id()
     owner = business_id or "platform"
-    res = await asyncio.to_thread(_put, f"{APP_NAME}/{kind}/{owner}/{fid}.{ext}", data, content_type)
-    doc = {"id": fid, "path": res["path"], "kind": kind, "business_id": business_id, "content_type": content_type,
-           "size": len(data), "filename": filename, "sha1": hashlib.sha1(data).hexdigest(),
-           "uploaded_by": uploaded_by, "is_deleted": False, "created_at": now_iso()}
+    relative_path = f"{APP_NAME}/{kind}/{owner}/{fid}.{ext}"
+    await asyncio.to_thread(_put, relative_path, data, content_type)
+    doc = {"id": fid, "path": relative_path, "kind": kind, "business_id": business_id,
+           "content_type": content_type, "size": len(data), "filename": filename,
+           "sha1": hashlib.sha1(data).hexdigest(), "uploaded_by": uploaded_by,
+           "is_deleted": False, "created_at": now_iso()}
     await db.files.insert_one(dict(doc))
     _cache_set(fid, (data, content_type))
     return doc
@@ -198,9 +213,100 @@ async def read_file(file_doc: dict):
     return val
 
 
+async def audit_local_storage(sample_limit: int = 20) -> dict:
+    """Read-only audit of Mongo file records against the configured local storage."""
+    result = {
+        "storage_root": str(LOCAL_STORAGE_DIR),
+        "storage_root_exists": LOCAL_STORAGE_DIR.is_dir(),
+        "records_total": 0,
+        "records_deleted": 0,
+        "records_checked": 0,
+        "files_present": 0,
+        "files_missing": 0,
+        "invalid_paths": 0,
+        "size_mismatch": 0,
+        "bytes_present": 0,
+        "sample_missing": [],
+        "sample_invalid": [],
+        "sample_size_mismatch": [],
+    }
+    recorded_paths = set()
+
+    async for doc in db.files.find({}, {"id": 1, "path": 1, "size": 1, "is_deleted": 1}):
+        result["records_total"] += 1
+        fid = doc.get("id")
+        try:
+            relative_path = doc.get("path")
+            if not isinstance(relative_path, str) or not relative_path.strip():
+                raise ValueError("Caminho ausente")
+            target = _local_path(relative_path)
+            recorded_paths.add(target)
+        except (TypeError, ValueError, OSError) as exc:
+            if not doc.get("is_deleted"):
+                result["invalid_paths"] += 1
+                if len(result["sample_invalid"]) < sample_limit:
+                    result["sample_invalid"].append({"file_id": fid, "reason": str(exc)})
+            if doc.get("is_deleted"):
+                result["records_deleted"] += 1
+            continue
+
+        if doc.get("is_deleted"):
+            result["records_deleted"] += 1
+            continue
+
+        result["records_checked"] += 1
+
+        try:
+            stat = target.stat()
+            if not target.is_file():
+                raise FileNotFoundError
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            result["files_missing"] += 1
+            if len(result["sample_missing"]) < sample_limit:
+                result["sample_missing"].append({"file_id": fid})
+            continue
+
+        result["files_present"] += 1
+        result["bytes_present"] += stat.st_size
+        expected_size = doc.get("size")
+        if expected_size is not None and int(expected_size) != stat.st_size:
+            result["size_mismatch"] += 1
+            if len(result["sample_size_mismatch"]) < sample_limit:
+                result["sample_size_mismatch"].append({
+                    "file_id": fid,
+                    "expected_bytes": int(expected_size),
+                    "actual_bytes": stat.st_size,
+                })
+
+    # Report files present on disk but not registered in Mongo. This is diagnostic
+    # only: no files are moved or deleted by this audit.
+    result["untracked_disk_files"] = 0
+    result["sample_untracked_disk_files"] = []
+    if LOCAL_STORAGE_DIR.is_dir():
+        for disk_path in LOCAL_STORAGE_DIR.rglob("*"):
+            if not disk_path.is_file():
+                continue
+            if disk_path.name.endswith(".tmp"):
+                continue
+            if disk_path.resolve() not in recorded_paths:
+                result["untracked_disk_files"] += 1
+                if len(result["sample_untracked_disk_files"]) < sample_limit:
+                    result["sample_untracked_disk_files"].append(
+                        str(disk_path.relative_to(LOCAL_STORAGE_DIR))
+                    )
+
+    result["ok"] = (
+        result["storage_root_exists"]
+        and result["files_missing"] == 0
+        and result["invalid_paths"] == 0
+        and result["size_mismatch"] == 0
+    )
+    return result
+
+
 # ---------- settings (secrets encrypted at rest) ----------
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode()).digest()))
-SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key")
+SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key", "openai_api_key")
 DEFAULT_SETTINGS = {
     "platform_name": "MarkImagem Rádio Web",
     "support_email": "markimagem2014@gmail.com",
@@ -210,6 +316,7 @@ DEFAULT_SETTINGS = {
     "mp_public_key": "",
     "mp_webhook_secret": "",
     "elevenlabs_api_key": "",
+    "openai_api_key": "",
     "elevenlabs_model": "eleven_multilingual_v2",
     "openai_tts_model": "tts-1-hd",
     "default_voice": "openai:onyx",

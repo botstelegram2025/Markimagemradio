@@ -106,15 +106,21 @@ async def synthesize(text: str, voice: str, speed: float = 1.0, pause_s: float =
             audio += chunk
         return {"audio": audio, "provider": "elevenlabs", "chars": len(final), "provisional": False,
                 "cost_usd": round(len(final) / 1000 * COST_PER_1K["elevenlabs"], 4), "final_text": final}
-    from emergentintegrations.llm.openai import OpenAITextToSpeech
-    import os
+    from openai import AsyncOpenAI
     vname = voice.split(":", 1)[1] if ":" in voice else "onyx"
     if vname not in OPENAI_VOICES:
         vname = "onyx"
+    api_key = (s.get("openai_api_key") or "").strip()
+    if not api_key:
+        raise ValueError("Geração de voz não configurada: informe a chave da OpenAI em Configurações.")
     final = apply_pauses(norm, pause_s, "openai")
-    model = s["openai_tts_model"]
-    tts = OpenAITextToSpeech(api_key=os.environ["EMERGENT_LLM_KEY"])
-    audio = await tts.generate_speech(text=final[:4000], model=model, voice=vname, speed=max(0.5, min(2.0, speed)))
+    model = s.get("openai_tts_model") or "tts-1"
+    cli = AsyncOpenAI(api_key=api_key, timeout=60)
+    response = await cli.audio.speech.create(
+        model=model, voice=vname, input=final[:4000],
+        speed=max(0.5, min(2.0, speed)), response_format="mp3"
+    )
+    audio = response.content
     return {"audio": audio, "provider": f"openai:{model}", "chars": len(final), "provisional": True,
             "cost_usd": round(len(final) / 1000 * COST_PER_1K.get(f"openai:{model}", 0.03), 4), "final_text": final}
 

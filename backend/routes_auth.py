@@ -6,7 +6,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 
 from core import (db, NOID, now, now_iso, new_id, hash_password, verify_password, set_auth_cookies,
-                  get_current_user, public_user, JWT_SECRET, JWT_ALG, make_token, audit, notify, STAFF)
+                  get_current_user, public_user, JWT_SECRET, JWT_ALG, make_token, audit, notify, STAFF,
+                  COOKIE_SECURE, COOKIE_SAMESITE)
 
 router = APIRouter()
 
@@ -96,8 +97,8 @@ async def login(body: LoginIn, request: Request, response: Response):
 
 @router.post("/auth/logout")
 async def logout(response: Response):
-    response.delete_cookie("access_token", path="/", secure=True, samesite="none")
-    response.delete_cookie("refresh_token", path="/", secure=True, samesite="none")
+    response.delete_cookie("access_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
+    response.delete_cookie("refresh_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
     return {"ok": True}
 
 
@@ -121,8 +122,8 @@ async def refresh(request: Request, response: Response):
     user = await db.users.find_one({"id": payload["sub"]}, NOID)
     if not user or not user.get("active", True):
         raise HTTPException(401, "Usuário inválido")
-    response.set_cookie("access_token", make_token(user["id"], "access", 120), httponly=True, secure=True,
-                        samesite="none", max_age=7200, path="/")
+    response.set_cookie("access_token", make_token(user["id"], "access", 120), httponly=True,
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=7200, path="/")
     return {"ok": True}
 
 

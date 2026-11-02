@@ -1,0 +1,40 @@
+name: Validate recovery branch
+
+on:
+  push:
+    branches:
+      - recuperacao-alteracoes-vm
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  backend-syntax:
+    name: Backend Python syntax
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Compile backend Python files
+        run: python -m compileall -q backend
+
+  frontend-build:
+    name: Frontend production build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Activate Yarn Classic
+        run: corepack prepare yarn@1.22.22 --activate
+      - name: Install locked dependencies and build
+        working-directory: frontend
+        run: |
+          yarn install --frozen-lockfile --non-interactive
+          yarn build

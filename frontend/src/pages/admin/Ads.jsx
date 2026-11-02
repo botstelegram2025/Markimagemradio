@@ -194,7 +194,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <TtsControls p={p} setP={setP} voices={voices} />
                   <div className="flex flex-wrap gap-2 mt-5">
                     <Button data-testid="tts-generate-btn" disabled={!!busy} onClick={generate}>{busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Wand2 className="w-4 h-4 mr-1" />}{ad.audio_file_id ? "Gerar novamente" : "Gerar áudio"}</Button>
-                    <label className="inline-flex"><input type="file" accept=".mp3,audio/mpeg" className="hidden" onChange={upload} data-testid="ad-upload-audio-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><Upload className="w-4 h-4 mr-1" />Enviar MP3</span></label>
+                    <label className="relative inline-flex overflow-hidden"><input type="file" accept=".mp3,audio/mpeg,audio/*" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" onChange={upload} data-testid="ad-upload-audio-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><Upload className="w-4 h-4 mr-1" />Enviar MP3</span></label>
                   </div>
                 </Panel>
                 <Panel title="Prévia">

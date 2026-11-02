@@ -96,6 +96,7 @@ export default function SettingsPage() {
         <Panel title="Voz e geração de áudio">
           <div className="space-y-4">
             {secret("elevenlabs_api_key", "Chave ElevenLabs (clonagem da voz oficial)", "settings-elevenlabs-key")}
+            {secret("openai_api_key", "Chave da OpenAI (geração de anúncios e voz provisória)", "settings-openai-key")}
             <Field label="Modelo de voz provisória (OpenAI)"><NativeSelect value={s.openai_tts_model} onChange={set("openai_tts_model")}><option value="tts-1">tts-1 (mais barato)</option><option value="tts-1-hd">tts-1-hd (melhor qualidade)</option></NativeSelect></Field>
             <Field label="Voz padrão"><Input value={s.default_voice} onChange={set("default_voice")} data-testid="settings-default-voice" /></Field>
             <Field label="Limite mensal de caracteres por cliente (controle de custo)"><Input type="number" value={s.tts_monthly_char_limit_per_client} onChange={set("tts_monthly_char_limit_per_client")} /></Field>
