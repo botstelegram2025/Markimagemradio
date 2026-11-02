@@ -213,6 +213,93 @@ async def read_file(file_doc: dict):
     return val
 
 
+async def audit_local_storage(sample_limit: int = 20) -> dict:
+    """Read-only audit of Mongo file records against the configured local storage."""
+    result = {
+        "storage_root": str(LOCAL_STORAGE_DIR),
+        "storage_root_exists": LOCAL_STORAGE_DIR.is_dir(),
+        "records_total": 0,
+        "records_deleted": 0,
+        "records_checked": 0,
+        "files_present": 0,
+        "files_missing": 0,
+        "invalid_paths": 0,
+        "size_mismatch": 0,
+        "bytes_present": 0,
+        "sample_missing": [],
+        "sample_invalid": [],
+        "sample_size_mismatch": [],
+    }
+    recorded_paths = set()
+
+    async for doc in db.files.find({}, {"id": 1, "path": 1, "size": 1, "is_deleted": 1}):
+        result["records_total"] += 1
+        if doc.get("is_deleted"):
+            result["records_deleted"] += 1
+            continue
+
+        result["records_checked"] += 1
+        fid = doc.get("id")
+        try:
+            relative_path = doc.get("path")
+            if not isinstance(relative_path, str) or not relative_path.strip():
+                raise ValueError("Caminho ausente")
+            target = _local_path(relative_path)
+            recorded_paths.add(target)
+        except (TypeError, ValueError, OSError) as exc:
+            result["invalid_paths"] += 1
+            if len(result["sample_invalid"]) < sample_limit:
+                result["sample_invalid"].append({"file_id": fid, "reason": str(exc)})
+            continue
+
+        try:
+            stat = target.stat()
+            if not target.is_file():
+                raise FileNotFoundError
+        except (FileNotFoundError, NotADirectoryError, OSError):
+            result["files_missing"] += 1
+            if len(result["sample_missing"]) < sample_limit:
+                result["sample_missing"].append({"file_id": fid})
+            continue
+
+        result["files_present"] += 1
+        result["bytes_present"] += stat.st_size
+        expected_size = doc.get("size")
+        if expected_size is not None and int(expected_size) != stat.st_size:
+            result["size_mismatch"] += 1
+            if len(result["sample_size_mismatch"]) < sample_limit:
+                result["sample_size_mismatch"].append({
+                    "file_id": fid,
+                    "expected_bytes": int(expected_size),
+                    "actual_bytes": stat.st_size,
+                })
+
+    # Report files present on disk but not registered in Mongo. This is diagnostic
+    # only: no files are moved or deleted by this audit.
+    result["untracked_disk_files"] = 0
+    result["sample_untracked_disk_files"] = []
+    if LOCAL_STORAGE_DIR.is_dir():
+        for disk_path in LOCAL_STORAGE_DIR.rglob("*"):
+            if not disk_path.is_file():
+                continue
+            if disk_path.name.endswith(".tmp"):
+                continue
+            if disk_path.resolve() not in recorded_paths:
+                result["untracked_disk_files"] += 1
+                if len(result["sample_untracked_disk_files"]) < sample_limit:
+                    result["sample_untracked_disk_files"].append(
+                        str(disk_path.relative_to(LOCAL_STORAGE_DIR))
+                    )
+
+    result["ok"] = (
+        result["storage_root_exists"]
+        and result["files_missing"] == 0
+        and result["invalid_paths"] == 0
+        and result["size_mismatch"] == 0
+    )
+    return result
+
+
 # ---------- settings (secrets encrypted at rest) ----------
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode()).digest()))
 SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key", "openai_api_key")
