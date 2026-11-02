@@ -16,7 +16,7 @@ router = APIRouter()
 staff = require_roles(*STAFF)
 P = {"_id": 0}
 VERSIONED = ("title", "text", "category_id", "start_date", "end_date", "days", "hour_start", "hour_end",
-             "frequency_per_hour", "priority")
+             "frequency_per_hour")
 
 
 class AdIn(BaseModel):
@@ -30,7 +30,6 @@ class AdIn(BaseModel):
     hour_start: str | None = None
     hour_end: str | None = None
     frequency_per_hour: int = Field(default=2, ge=0, le=30)
-    priority: int = Field(default=3, ge=1, le=5)
     voice: str | None = None
     style: str | None = None
 
@@ -46,7 +45,6 @@ class AdPatch(BaseModel):
     hour_start: str | None = None
     hour_end: str | None = None
     frequency_per_hour: int | None = None
-    priority: int | None = None
     reason: str = ""
 
 
@@ -165,6 +163,8 @@ async def apply_patch(ad, upd, user, reason):
         after["expiry_alerted"] = False
         after.pop("archived_at", None)
         after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
+    if after.get("status") in AD_PLAYABLE and ad.get("status") not in AD_PLAYABLE:
+        after["published_at"] = now_iso()
     after["updated_at"] = now_iso()
     after.pop("_id", None)
     await db.ads.replace_one({"id": ad["id"]}, after)
@@ -204,6 +204,8 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
     elif ad.get("status") == "arquivado":
         unset_fields["archived_at"] = ""
     if st in AD_PLAYABLE:
+        if ad.get("status") not in AD_PLAYABLE:
+            upd["published_at"] = now_iso()
         if not ad.get("audio_file_id"):
             raise HTTPException(400, "Gere ou envie o áudio antes de aprovar/publicar")
         if ad.get("end_date") and ad["end_date"] < today_str():
