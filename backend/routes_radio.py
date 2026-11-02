@@ -2,7 +2,7 @@ from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from core import (db, now, now_iso, new_id, local_now, get_current_user, require_roles, STAFF, ROLE_CLIENT,
                   ROLE_SUPER, AD_PLAYABLE, read_file, subscription_access, ad_is_eligible, audit, log_error)
@@ -290,6 +290,104 @@ async def radio_status(business_id: str | None = None, user=Depends(get_current_
     pl = await db.playlists.find_one({"active": True}, {"_id": 0, "items": 0})
     return {"allowed": ok, "reason": reason, "subscription_status": (sub or {}).get("status"), "on_air": on_air,
             "current": cur if on_air else None, "playlist": pl}
+
+
+class RadioPresenceIn(BaseModel):
+    playing: bool = False
+    connection: str = Field(
+        default="idle",
+        pattern="^(idle|connecting|live|buffering|reconnecting|error)$",
+    )
+    current_id: str | None = Field(default=None, max_length=120)
+    current_type: str | None = Field(default=None, pattern="^(music|ad)$")
+    current_title: str = Field(default="", max_length=200)
+    current_artist: str = Field(default="", max_length=200)
+    current_duration: float = Field(default=0, ge=0, le=14400)
+    current_started_at: str | None = Field(default=None, max_length=64)
+
+
+@router.post("/radio/presence")
+async def radio_presence(body: RadioPresenceIn, user=Depends(require_roles(ROLE_CLIENT))):
+    """Registra a presença do portal do cliente e o item que o player informa estar tocando."""
+    business_id = user.get("business_id")
+    if not business_id:
+        raise HTTPException(403, "Estabelecimento não vinculado ao usuário")
+
+    current = None
+    if body.playing and body.current_title:
+        current = {
+            "id": body.current_id,
+            "type": body.current_type or "music",
+            "title": body.current_title,
+            "artist": body.current_artist,
+            "duration": body.current_duration,
+            "started_at": body.current_started_at,
+        }
+
+    last_seen = now_iso()
+    await db.client_presence.update_one(
+        {"business_id": business_id, "user_id": user["id"]},
+        {"$set": {
+            "business_id": business_id,
+            "user_id": user["id"],
+            "last_seen": last_seen,
+            "playing": bool(current),
+            "connection": body.connection,
+            "current": current,
+        }},
+        upsert=True,
+    )
+    return {"ok": True, "last_seen": last_seen}
+
+
+@router.get("/admin/radio/online")
+async def admin_radio_online(user=Depends(require_roles(*STAFF))):
+    """Lista estabelecimentos com heartbeat recente, agrupando sessões por cliente."""
+    cutoff = (now() - timedelta(seconds=45)).isoformat()
+    presences = await db.client_presence.find(
+        {"last_seen": {"$gte": cutoff}}, P
+    ).sort("last_seen", -1).to_list(5000)
+
+    business_ids = list({p.get("business_id") for p in presences if p.get("business_id")})
+    businesses = await db.businesses.find(
+        {"id": {"$in": business_ids}},
+        {"_id": 0, "id": 1, "name": 1, "status": 1},
+    ).to_list(max(len(business_ids), 1)) if business_ids else []
+    business_by_id = {b["id"]: b for b in businesses}
+
+    grouped = {}
+    for presence in presences:
+        business_id = presence.get("business_id")
+        if business_id not in business_by_id:
+            continue
+        grouped.setdefault(business_id, []).append(presence)
+
+    clients = []
+    for business_id, sessions in grouped.items():
+        business = business_by_id[business_id]
+        active_sessions = [
+            p for p in sessions if p.get("playing") and p.get("current")
+        ]
+        selected = active_sessions[0] if active_sessions else sessions[0]
+        clients.append({
+            "business_id": business_id,
+            "business_name": business.get("name") or "Estabelecimento",
+            "business_status": business.get("status") or "ativo",
+            "sessions": len(sessions),
+            "playing": bool(active_sessions),
+            "connection": selected.get("connection") or "idle",
+            "current": selected.get("current") if active_sessions else None,
+            "last_seen": sessions[0].get("last_seen"),
+        })
+
+    clients.sort(key=lambda c: c["business_name"].casefold())
+    return {
+        "online": len(clients),
+        "sessions_total": len(presences),
+        "clients": clients,
+        "updated_at": now_iso(),
+        "offline_after_seconds": 45,
+    }
 
 
 class EventIn(BaseModel):
