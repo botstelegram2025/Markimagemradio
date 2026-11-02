@@ -438,7 +438,12 @@ async def ad_maintenance():
             started_at = now_iso()
             set_fields = {"status": "em_veiculacao", "updated_at": started_at}
             if not ad.get("published_at"):
-                set_fields["published_at"] = started_at
+                # Agendados recebem a data real de início; anúncios legados preservam
+                # a ordem histórica por aprovação/criação quando esse dado existe.
+                set_fields["published_at"] = (
+                    started_at if ad.get("status") == "agendado"
+                    else ad.get("approved_at") or ad.get("created_at") or started_at
+                )
             await db.ads.update_one({"id": ad["id"]}, {"$set": set_fields,
                                                        "$push": {"history": {"status": "em_veiculacao", "by": "sistema",
                                                                              "note": "Início da veiculação",
