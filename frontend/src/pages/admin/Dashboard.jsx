@@ -108,7 +108,9 @@ export default function Dashboard() {
                     ? "Reproduzindo"
                     : client.connection === "connecting"
                       ? "Conectando"
-                      : "Online • rádio pausada";
+                      : client.connection === "error"
+                        ? "Rádio indisponível"
+                        : "Online • player parado";
               return (
                 <article key={client.business_id} className="rounded-xl border border-border bg-background/40 p-4 space-y-3" data-testid={`live-client-${client.business_id}`}>
                   <div className="flex items-start justify-between gap-3">
