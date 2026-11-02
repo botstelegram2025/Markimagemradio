@@ -368,7 +368,7 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
         active_sessions = [
             p for p in connected_users if p.get("playing") and p.get("current")
         ]
-        selected = active_connected_users[0] if active_sessions else connected_users[0]
+        selected = active_sessions[0] if active_sessions else connected_users[0]
         clients.append({
             "business_id": business_id,
             "business_name": business.get("name") or "Estabelecimento",
