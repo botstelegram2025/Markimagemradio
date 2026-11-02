@@ -213,7 +213,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     };
 
     const onPlaying = () => { setConn("live"); setPlaying(true); setError(""); };
-    const onWaiting = () => setConn("buffering");
+    const onWaiting = () => { setConn("buffering"); setPlaying(false); };
 
     const onTime = () => {
       setProgress(a.duration ? a.currentTime / a.duration : 0);
