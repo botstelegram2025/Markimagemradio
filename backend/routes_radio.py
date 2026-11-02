@@ -1,4 +1,3 @@
-import random
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,7 +11,7 @@ router = APIRouter()
 P = {"_id": 0}
 DEFAULT_RULES = {
     "mode": "every_n", "every_n": 3, "every_minutes": 15, "ads_per_break": 2, "max_break_seconds": 120,
-    "max_ad_seconds_per_hour": 480, "order": "priority", "priority_categories": [], "ads_paused": False,
+    "max_ad_seconds_per_hour": 480, "ads_paused": False,
     "max_repeats_per_hour": 4, "peak_hours": [], "peak_ads_per_break": 3, "low_hours": [],
     "dayparts": [], "campaign": {"enabled": False, "start_date": "", "end_date": "", "every_n": 1},
     "enabled": True,
@@ -33,6 +32,11 @@ def media_url(fid):
     return f"/api/media/{fid}" if fid else None
 
 
+def ad_publication_order_key(ad):
+    """Mais recentemente publicado primeiro; compatível com anúncios antigos."""
+    return str(ad.get("published_at") or ad.get("approved_at") or ad.get("created_at") or "")
+
+
 async def pick_break(business_id, rules, dt):
     ads = await db.ads.find({"business_id": {"$in": [business_id, None]}, "status": {"$in": list(AD_PLAYABLE)}},
                             P).to_list(500)
@@ -43,19 +47,15 @@ async def pick_break(business_id, rules, dt):
     recent = await db.playback_history.find({"business_id": business_id, "type": "ad", "started_at": {"$gte": since}},
                                             P).to_list(2000)
     used = sum(r.get("duration", 0) for r in recent)
-    counts, last = {}, {}
+    counts = {}
     for r in recent:
         counts[r["ref_id"]] = counts.get(r["ref_id"], 0) + 1
-        last[r["ref_id"]] = max(last.get(r["ref_id"], ""), r["started_at"])
     cap = int(rules["max_repeats_per_hour"] or 99)
     ads = [a for a in ads if counts.get(a["id"], 0) < min(cap, int(a.get("frequency_per_hour") or 99) or 99)]
-    pc = rules.get("priority_categories") or []
-    if rules["order"] == "random":
-        random.shuffle(ads)
-    elif rules["order"] == "rotation":
-        ads.sort(key=lambda a: last.get(a["id"], ""))
-    else:
-        ads.sort(key=lambda a: (a.get("category_id") not in pc, -int(a.get("priority", 3)), last.get(a["id"], "")))
+
+    # Fila única: anúncio publicado mais recentemente primeiro.
+    # A ordenação estável mantém a ordem original entre publicações com o mesmo horário.
+    ads.sort(key=ad_publication_order_key, reverse=True)
     n = rules["peak_ads_per_break"] if dt.hour in (rules.get("peak_hours") or []) else rules["ads_per_break"]
     budget = float(rules["max_ad_seconds_per_hour"] or 1e9) - used
     out, total = [], 0.0
@@ -157,6 +157,19 @@ async def advance(business_id):
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
     item = None
+
+    # Reordena também filas já existentes, criadas antes desta regra,
+    # sem descartar anúncios pendentes.
+    queued_ids = state.get("ad_queue") or []
+    if queued_ids:
+        queued_ads = await db.ads.find(
+            {"id": {"$in": queued_ids}, "business_id": {"$in": [business_id, None]}}, P
+        ).to_list(500)
+        queued_by_id = {ad["id"]: ad for ad in queued_ads}
+        pending = [queued_by_id[aid] for aid in queued_ids if aid in queued_by_id]
+        pending.sort(key=ad_publication_order_key, reverse=True)
+        state["ad_queue"] = [ad["id"] for ad in pending]
+
     while state.get("ad_queue") and not item:
         aid = state["ad_queue"].pop(0)
         ad = await db.ads.find_one({"id": aid, "business_id": {"$in": [business_id, None]}}, P)
@@ -335,12 +348,23 @@ async def admin_history(business_id: str = "", type: str = "", user=Depends(requ
     return await db.playback_history.find(q, P).sort("started_at", -1).to_list(500)
 
 
+def public_programming_rules(doc):
+    # Ignora campos antigos de prioridade mantidos em documentos legados.
+    clean = dict(doc or {})
+    clean.pop("order", None)
+    clean.pop("priority_categories", None)
+    return clean
+
+
 @router.get("/admin/programming/rules")
 async def get_global_rules(business_id: str = "", user=Depends(require_roles(*STAFF))):
     if business_id:
         o = await db.programming_rules.find_one({"scope": "business", "business_id": business_id}, P)
-        return o or {**DEFAULT_RULES, "enabled": False, "scope": "business", "business_id": business_id}
-    return await db.programming_rules.find_one({"scope": "global"}, P) or {**DEFAULT_RULES, "scope": "global"}
+        return public_programming_rules(
+            o or {**DEFAULT_RULES, "enabled": False, "scope": "business", "business_id": business_id}
+        )
+    o = await db.programming_rules.find_one({"scope": "global"}, P) or {**DEFAULT_RULES, "scope": "global"}
+    return public_programming_rules(o)
 
 
 @router.put("/admin/programming/rules")
@@ -355,4 +379,4 @@ async def put_rules(body: dict, business_id: str = "", user=Depends(require_role
     q = {"scope": "business", "business_id": business_id} if business_id else {"scope": "global"}
     await db.programming_rules.update_one(q, {"$set": {**clean, **q, "updated_at": now_iso()}}, upsert=True)
     await audit(user, "rules_update", "programming_rules", business_id or "global", clean)
-    return await db.programming_rules.find_one(q, P)
+    return public_programming_rules(await db.programming_rules.find_one(q, P))
