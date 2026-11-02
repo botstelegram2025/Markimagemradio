@@ -11,13 +11,20 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core import (db, now, now_iso, new_id, today_str, local_now, require_roles, get_current_user, client_business,
                   get_settings, save_settings, audit, notify, store_file, hash_password, ROLE_SUPER, ROLE_OPER,
-                  ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage)
+                  ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage, audit_local_storage)
 from routes_billing import subscription_maintenance
 
 router = APIRouter()
 P = {"_id": 0}
 superadmin = require_roles(ROLE_SUPER)
 staff = require_roles(*STAFF)
+
+
+# ---------------- storage diagnostics ----------------
+@router.get("/admin/storage/local-audit")
+async def local_storage_audit(user=Depends(superadmin)):
+    """Compara os registros de arquivos do MongoDB com o disco, sem alterar dados."""
+    return await audit_local_storage()
 
 
 # ---------------- dashboard ----------------
