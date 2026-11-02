@@ -30,6 +30,15 @@ NOID = {"_id": 0}
 JWT_SECRET = os.environ["JWT_SECRET"]
 JWT_ALG = "HS256"
 
+# Cookies usam configuração segura por padrão para produção HTTPS.
+# Em desenvolvimento HTTP local, configure COOKIE_SECURE=false e COOKIE_SAMESITE=lax.
+COOKIE_SECURE = os.environ.get("COOKIE_SECURE", "true").strip().lower() in ("1", "true", "yes", "on")
+COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "none").strip().lower()
+if COOKIE_SAMESITE not in ("lax", "strict", "none"):
+    raise RuntimeError("COOKIE_SAMESITE deve ser lax, strict ou none")
+if COOKIE_SAMESITE == "none" and not COOKIE_SECURE:
+    raise RuntimeError("COOKIE_SAMESITE=none exige COOKIE_SECURE=true")
+
 ROLE_SUPER = "superadmin"
 ROLE_OPER = "operador"
 ROLE_CLIENT = "cliente"
@@ -80,10 +89,10 @@ def make_token(user_id: str, kind: str, minutes: int) -> str:
 
 
 def set_auth_cookies(response, user_id: str):
-    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True, secure=False,
-                        samesite="lax", max_age=7200, path="/")
+    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True,
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=7200, path="/")
     response.set_cookie("refresh_token", make_token(user_id, "refresh", 60 * 24 * 7), httponly=True,
-                        secure=False, samesite="lax", max_age=604800, path="/")
+                        secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE, max_age=604800, path="/")
 
 
 def public_user(u: dict) -> dict:
