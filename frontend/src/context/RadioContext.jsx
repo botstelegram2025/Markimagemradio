@@ -59,6 +59,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   const [progress, setProgress] = useState(0);
   const wantPlay = useRef(false);
   const retries = useRef(0);
+  const lastPresenceAt = useRef(0);
 
   useEffect(() => {
     const a = new Audio();
@@ -96,7 +97,10 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   }, [volume, adVolume]);
 
   useEffect(() => {
-    const sendPresence = () => {
+    const sendPresence = (force = false) => {
+      const timestamp = Date.now();
+      if (!force && timestamp - lastPresenceAt.current < 15000) return;
+      lastPresenceAt.current = timestamp;
       const current = playing && item ? item : null;
       api.post("/radio/presence", {
         playing: Boolean(current),
@@ -110,9 +114,16 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       }).catch(() => {});
     };
 
-    sendPresence();
-    const timer = window.setInterval(sendPresence, 15000);
-    return () => window.clearInterval(timer);
+    const onPlaybackProgress = () => sendPresence();
+    sendPresence(true);
+    const timer = window.setInterval(() => sendPresence(), 15000);
+    const player = audio.current;
+    player?.addEventListener("timeupdate", onPlaybackProgress);
+
+    return () => {
+      window.clearInterval(timer);
+      player?.removeEventListener("timeupdate", onPlaybackProgress);
+    };
   }, [item, playing, conn]);
 
   const report = useCallback((type, message) => {
@@ -311,6 +322,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     };
     const onErr = () => {
       if (!wantPlay.current) return;
+      setPlaying(false);
       report("error", `media error ${a.error?.code || ""}`);
       setConn("reconnecting");
       retries.current += 1;
