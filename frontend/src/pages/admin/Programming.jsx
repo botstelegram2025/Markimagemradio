@@ -52,7 +52,7 @@ export default function Programming() {
       </Panel>
       <div className="grid lg:grid-cols-2 gap-6">
         <Panel title="Músicas disponíveis para reprodução aleatória">
-          <p className="text-xs text-slate-400 mb-3">Cada estabelecimento recebe sua própria ordem aleatória. Uma música não volta a tocar antes de percorrer o baralho e respeitar a proteção das últimas três horas.</p>
+          <p className="text-xs text-slate-400 mb-3">Esta tabela mostra as faixas disponíveis, não a ordem de execução. Cada estabelecimento tem sua própria sequência aleatória; as faixas só voltam ao próximo ciclo e continuam respeitando a proteção das últimas três horas.</p>
           {d.items.length === 0 ? <Empty>Playlist vazia. Importe músicas na Biblioteca.</Empty> : (
             <div className="max-h-[480px] overflow-y-auto"><Table cols={["#", "Título", "Artista", "Duração"]} testid="playlist-items-table">
               {d.items.map((t, i) => <tr key={t.id}><Td className="text-slate-500 font-mono text-xs">{i + 1}</Td><Td className="font-medium">{t.title}</Td><Td className="text-slate-400">{t.artist}</Td><Td className="font-mono text-xs">{fmtDur(t.duration)}</Td></tr>)}
