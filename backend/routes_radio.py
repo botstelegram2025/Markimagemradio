@@ -373,7 +373,7 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
             "business_id": business_id,
             "business_name": business.get("name") or "Estabelecimento",
             "business_status": business.get("status") or "ativo",
-            "sessions": len(sessions),
+            "users_online": len(sessions),
             "playing": bool(active_sessions),
             "connection": selected.get("connection") or "idle",
             "current": selected.get("current") if active_sessions else None,
@@ -383,7 +383,7 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
     clients.sort(key=lambda c: c["business_name"].casefold())
     return {
         "online": len(clients),
-        "sessions_total": len(presences),
+        "users_online_total": len(presences),
         "clients": clients,
         "updated_at": now_iso(),
         "offline_after_seconds": 45,
