@@ -59,6 +59,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   const [progress, setProgress] = useState(0);
   const wantPlay = useRef(false);
   const retries = useRef(0);
+  const lastPresenceAt = useRef(0);
 
   useEffect(() => {
     const a = new Audio();
@@ -95,6 +96,36 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     localStorage.setItem("mk_ad_vol", String(adVolume));
   }, [volume, adVolume]);
 
+  useEffect(() => {
+    const sendPresence = (force = false) => {
+      const timestamp = Date.now();
+      if (!force && timestamp - lastPresenceAt.current < 15000) return;
+      lastPresenceAt.current = timestamp;
+      const current = playing && item ? item : null;
+      api.post("/radio/presence", {
+        playing: Boolean(current),
+        connection: conn,
+        current_id: current?.id || null,
+        current_type: current?.type || null,
+        current_title: current?.title || "",
+        current_artist: current?.artist || "",
+        current_duration: Number(current?.duration) || 0,
+        current_started_at: current?.started_at || null,
+      }).catch(() => {});
+    };
+
+    const onPlaybackProgress = () => sendPresence();
+    sendPresence(true);
+    const timer = window.setInterval(() => sendPresence(), 15000);
+    const player = audio.current;
+    player?.addEventListener("timeupdate", onPlaybackProgress);
+
+    return () => {
+      window.clearInterval(timer);
+      player?.removeEventListener("timeupdate", onPlaybackProgress);
+    };
+  }, [item, playing, conn]);
+
   const report = useCallback((type, message) => {
     api.post("/radio/event", { type, message, business_id: businessId }).catch(() => {});
   }, [businessId]);
@@ -103,6 +134,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     const a = audio.current;
     if (!a || !wantPlay.current) return;
     setConn((c) => (c === "live" ? "buffering" : c === "reconnecting" ? c : "connecting"));
+    setPlaying(false);
     try {
       let data = pendingNextRef.current;
       pendingNextRef.current = null;
@@ -193,7 +225,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     };
 
     const onPlaying = () => { setConn("live"); setPlaying(true); setError(""); };
-    const onWaiting = () => setConn("buffering");
+    const onWaiting = () => { setConn("buffering"); setPlaying(false); };
 
     const onTime = () => {
       setProgress(a.duration ? a.currentTime / a.duration : 0);
@@ -291,6 +323,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     };
     const onErr = () => {
       if (!wantPlay.current) return;
+      setPlaying(false);
       report("error", `media error ${a.error?.code || ""}`);
       setConn("reconnecting");
       retries.current += 1;
