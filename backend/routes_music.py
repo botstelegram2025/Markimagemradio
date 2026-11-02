@@ -9,7 +9,7 @@ from mutagen.id3 import ID3
 from pydantic import BaseModel
 
 from core import (db, now_iso, new_id, require_roles, STAFF, store_file, read_file, audit, get_settings,
-                  log_error)
+                  log_error, MAX_PLAYLIST_HOURS)
 
 router = APIRouter()
 staff = require_roles(*STAFF)
@@ -94,23 +94,42 @@ async def finalize_package(pkg_id, name, source, results, user):
 
 async def build_playlist(user, reason="Reconstrução manual"):
     s = await get_settings()
-    max_s = float(s["playlist_max_hours"]) * 3600
+    max_hours = min(MAX_PLAYLIST_HOURS, max(1, int(s.get("playlist_max_hours", MAX_PLAYLIST_HOURS))))
+    max_s = max_hours * 3600
     pkgs = await db.music_packages.find({}, {"_id": 0}).sort("created_at", -1).to_list(1000)
-    active = {t["id"]: t for t in await db.tracks.find({"status": "ativa"}, {"_id": 0}).to_list(50000)}
-    items, seen, total, full = [], set(), 0.0, False
+    items, seen, total = [], set(), 0.0
+
+    # Consulta somente as faixas dos pacotes que estão sendo avaliados.
+    # Evita carregar toda a biblioteca ativa na memória a cada reconstrução.
     for pkg in pkgs:
-        for tid in pkg["track_ids"]:
-            t = active.get(tid)
-            if not t or tid in seen:
+        package_ids = list(dict.fromkeys(
+            tid for tid in (pkg.get("track_ids") or [])
+            if isinstance(tid, str) and tid not in seen
+        ))
+        if not package_ids:
+            continue
+        active = {
+            t["id"]: t
+            for t in await db.tracks.find(
+                {"id": {"$in": package_ids}, "status": "ativa"},
+                {"_id": 0, "id": 1, "duration": 1},
+            ).to_list(len(package_ids))
+        }
+        for tid in package_ids:
+            track = active.get(tid)
+            if not track:
                 continue
-            if total + t["duration"] > max_s:
-                full = True
-                break
-            items.append(tid)
             seen.add(tid)
-            total += t["duration"]
-        if full:
+            duration = max(0.0, float(track.get("duration") or 0))
+            if not duration or total + duration > max_s:
+                continue
+            items.append(tid)
+            total += duration
+            if total >= max_s:
+                break
+        if total >= max_s:
             break
+
     last = await db.playlists.find_one({}, {"_id": 0}, sort=[("version", -1)])
     version = (last["version"] + 1) if last else 1
     pl = {"id": new_id(), "version": version, "items": items, "total_duration": round(total, 1),
@@ -135,22 +154,43 @@ async def upload_tracks(files: list[UploadFile] = File(...), genre: str = Form("
 @router.post("/admin/music/upload-zip")
 async def upload_zip(file: UploadFile = File(...), genre: str = Form(""), package_name: str = Form(""),
                      user=Depends(staff)):
-    data = await file.read()
     try:
-        zf = zipfile.ZipFile(io.BytesIO(data))
-    except zipfile.BadZipFile:
+        file.file.seek(0)
+        zf = zipfile.ZipFile(file.file)
+    except (zipfile.BadZipFile, OSError):
         raise HTTPException(400, "Arquivo ZIP inválido ou corrompido")
+
     pkg_id = new_id()
     results = []
-    names = sorted(n for n in zf.namelist() if not n.endswith("/") and "__MACOSX" not in n)
-    for n in names[:2000]:
-        try:
-            st, tid, reason = await ingest_mp3(zf.read(n), n, genre, pkg_id, user)
-        except Exception as e:
-            await log_error("music_zip", f"{n}: {e}")
-            st, tid, reason = "rejected", None, "Falha ao processar"
-        results.append({"file": n, "status": st, "track_id": tid, "reason": reason})
-    name = package_name or re.sub(r"\.zip$", "", file.filename or "Pacote", flags=re.I)
+    try:
+        infos = sorted(
+            (info for info in zf.infolist()
+             if not info.is_dir() and "__MACOSX" not in info.filename),
+            key=lambda info: info.filename,
+        )
+        for info in infos[:2000]:
+            n = info.filename
+            if not n.lower().endswith(".mp3"):
+                st, tid, reason = "rejected", None, "Formato não permitido (somente MP3)"
+            elif info.file_size > MAX_FILE:
+                st, tid, reason = "rejected", None, "Arquivo maior que 30 MB"
+            else:
+                try:
+                    # Descompacta uma faixa por vez e limita a leitura a 30 MB.
+                    with zf.open(info) as source:
+                        audio_data = source.read(MAX_FILE + 1)
+                    if len(audio_data) > MAX_FILE:
+                        st, tid, reason = "rejected", None, "Arquivo maior que 30 MB"
+                    else:
+                        st, tid, reason = await ingest_mp3(audio_data, n, genre, pkg_id, user)
+                except Exception as e:
+                    await log_error("music_zip", f"{n}: {e}")
+                    st, tid, reason = "rejected", None, "Falha ao processar"
+            results.append({"file": n, "status": st, "track_id": tid, "reason": reason})
+    finally:
+        zf.close()
+
+    name = package_name or re.sub(r"\\.zip$", "", file.filename or "Pacote", flags=re.I)
     return await finalize_package(pkg_id, name, "zip", results, user)
 
 
