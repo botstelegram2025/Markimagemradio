@@ -105,8 +105,8 @@ async def next_track(state, rules, dt, business_id):
         ).to_list(50000)
     }
 
-    # Evita repetir músicas tocadas nas últimas três horas neste estabelecimento,
-    # sem alterar a ordem sequencial definida na playlist.
+    # Evita repetir músicas tocadas nas últimas três horas neste estabelecimento;
+    # a ordem da seleção é definida pelo baralho aleatório persistido por estação.
     cutoff = (now() - timedelta(hours=3)).isoformat()
     recent = await db.playback_history.find(
         {
