@@ -164,9 +164,8 @@ async def apply_patch(ad, upd, user, reason):
         after.pop("archived_at", None)
         after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
     if after.get("status") in AD_PLAYABLE and ad.get("status") not in AD_PLAYABLE:
-        starts_in_future = bool(after.get("start_date") and after["start_date"] > today_str())
-        if after.get("status") == "agendado" or starts_in_future:
-            # A posição na fila só é definida quando a veiculação realmente começa.
+        if after.get("status") == "agendado":
+            # A posição de um anúncio agendado só é definida quando ele começa a veicular.
             after.pop("published_at", None)
         else:
             after["published_at"] = now_iso()
@@ -210,8 +209,7 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
         unset_fields["archived_at"] = ""
     if st in AD_PLAYABLE:
         if ad.get("status") not in AD_PLAYABLE:
-            starts_in_future = bool(ad.get("start_date") and ad["start_date"] > today_str())
-            if st == "agendado" or starts_in_future:
+            if st == "agendado":
                 unset_fields["published_at"] = ""
             else:
                 upd["published_at"] = now_iso()
