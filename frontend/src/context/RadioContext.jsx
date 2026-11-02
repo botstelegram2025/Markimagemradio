@@ -134,6 +134,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     const a = audio.current;
     if (!a || !wantPlay.current) return;
     setConn((c) => (c === "live" ? "buffering" : c === "reconnecting" ? c : "connecting"));
+    setPlaying(false);
     try {
       let data = pendingNextRef.current;
       pendingNextRef.current = null;
