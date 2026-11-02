@@ -86,7 +86,7 @@ export default function Dashboard() {
             <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             {live.online} {live.online === 1 ? "cliente online" : "clientes online"}
           </span>
-          <span className="text-slate-500">{live.users_online_total} {live.users_online_total === 1 ? "conexão" : "conexões"}</span>
+          <span className="text-slate-500">{live.users_online_total} {live.users_online_total === 1 ? "usuário conectado" : "usuários conectados"}</span>
           <span className="text-xs text-slate-500 ml-auto">
             {live.updated_at ? `Atualizado ${fmtDateTime(live.updated_at)}` : "Aguardando dados..."}
           </span>
@@ -152,7 +152,7 @@ export default function Dashboard() {
             })}
           </div>
         )}
-        <p className="text-[11px] text-slate-500 mt-4">Um cliente é considerado online enquanto o painel envia um sinal a cada 15 segundos. Sem sinal por 45 segundos, ele deixa de aparecer.</p>
+        <p className="text-[11px] text-slate-500 mt-4">Um cliente é considerado online enquanto o painel envia um sinal a cada 15 segundos. Sem sinal por 90 segundos, ele deixa de aparecer.</p>
       </Panel>
 
       <div className="grid lg:grid-cols-3 gap-6">
