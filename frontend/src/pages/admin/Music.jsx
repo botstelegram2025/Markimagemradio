@@ -40,8 +40,8 @@ function Importer({ onDone }) {
         <Field label="Gênero / categoria musical (opcional)"><Input data-testid="music-genre-input" value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="Ex.: Sertanejo, Pop, MPB" /></Field>
       </div>
       <div className="flex flex-wrap gap-3 mt-4">
-        <label><input type="file" multiple accept=".mp3,audio/mpeg" className="hidden" disabled={busy} onChange={(e) => send(e.target.files, false)} data-testid="music-upload-files-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-primary text-white text-sm cursor-pointer"><Upload className="w-4 h-4 mr-2" />{busy ? "Processando…" : "Enviar MP3 (lote)"}</span></label>
-        <label><input type="file" accept=".zip" className="hidden" disabled={busy} onChange={(e) => send(e.target.files, true)} data-testid="music-upload-zip-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><FileArchive className="w-4 h-4 mr-2" />Enviar pacote ZIP</span></label>
+        <label className="relative inline-flex overflow-hidden"><input type="file" multiple accept=".mp3,audio/mpeg,audio/*" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" disabled={busy} onChange={(e) => send(e.target.files, false)} data-testid="music-upload-files-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-primary text-white text-sm cursor-pointer"><Upload className="w-4 h-4 mr-2" />{busy ? "Processando…" : "Enviar MP3 (lote)"}</span></label>
+        <label className="relative inline-flex overflow-hidden"><input type="file" accept=".zip,application/zip" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" disabled={busy} onChange={(e) => send(e.target.files, true)} data-testid="music-upload-zip-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><FileArchive className="w-4 h-4 mr-2" />Enviar pacote ZIP</span></label>
       </div>
       {result && (
         <div className="mt-4 text-sm rounded-xl border border-border p-4" data-testid="music-import-result">

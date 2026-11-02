@@ -193,7 +193,7 @@ export default function Voice() {
           <div className="grid lg:grid-cols-2 gap-6">
             <Recorder profileId={p.id} onSaved={load} />
             <div className="space-y-3">
-              <label className="inline-flex"><input type="file" accept="audio/*" className="hidden" onChange={(e) => upload(p.id, e)} data-testid={`voice-upload-input-${p.id}`} /><span className="inline-flex items-center h-9 px-3 rounded-md bg-secondary text-sm cursor-pointer"><Upload className="w-4 h-4 mr-1" />Enviar arquivo gravado externamente</span></label>
+              <label className="relative inline-flex overflow-hidden"><input type="file" accept="audio/*,.mp3,.wav,.m4a" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" onChange={(e) => upload(p.id, e)} data-testid={`voice-upload-input-${p.id}`} /><span className="inline-flex items-center h-9 px-3 rounded-md bg-secondary text-sm cursor-pointer"><Upload className="w-4 h-4 mr-1" />Enviar arquivo gravado externamente</span></label>
               {p.recordings.length === 0 ? <p className="text-sm text-slate-500">Nenhuma amostra.</p> : p.recordings.map((r) => (
                 <div key={r.id} className="flex items-center gap-2" data-testid={`voice-recording-${r.id}`}>
                   <audio controls preload="none" src={fileUrl(r.file_id)} className="flex-1 h-9" />

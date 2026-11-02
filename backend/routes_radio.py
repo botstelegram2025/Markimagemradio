@@ -82,38 +82,60 @@ def break_due(state, rules, dt):
     return state.get("songs_since_break", 0) >= every_n
 
 
-async def next_track(state, rules, dt):
+async def next_track(state, rules, dt, business_id):
     pl = await db.playlists.find_one({"active": True}, P)
-    if not pl or not pl["items"]:
+    if not pl or not pl.get("items"):
         return None, state
+
     if state.get("playlist_id") != pl["id"]:
         state["playlist_id"], state["pos"] = pl["id"], 0
+
     genres = []
     for dp in rules.get("dayparts") or []:
         if int(dp.get("start_hour", 0)) <= dt.hour < int(dp.get("end_hour", 24)) and dp.get("genres"):
             genres = dp["genres"]
             break
+
     items = pl["items"]
-    n = len(items)
-    tracks = {t["id"]: t for t in await db.tracks.find({"id": {"$in": items}, "status": "ativa"}, P).to_list(50000)}
-    recent_ids = state.get("recent_tracks", [])
-    fallback = None
-    for step in range(n):
-        idx = (state.get("pos", 0) + step) % n
-        t = tracks.get(items[idx])
-        if not t:
-            continue
-        if genres and t.get("genre") not in genres:
-            fallback = fallback or (idx, t)
-            continue
-        if t["id"] in recent_ids and n > len(recent_ids) + 1:
-            continue
-        state["pos"] = idx + 1
-        return t, state
-    if fallback:
-        state["pos"] = fallback[0] + 1
-        return fallback[1], state
-    return None, state
+    tracks = {
+        t["id"]: t
+        for t in await db.tracks.find(
+            {"id": {"$in": items}, "status": "ativa"}, P
+        ).to_list(50000)
+    }
+
+    # Não repetir uma faixa tocada nas últimas 3 horas neste estabelecimento.
+    cutoff = (now() - timedelta(hours=3)).isoformat()
+    recent = await db.playback_history.find(
+        {
+            "business_id": business_id,
+            "type": "music",
+            "started_at": {"$gte": cutoff},
+        },
+        {"ref_id": 1, "_id": 0},
+    ).to_list(50000)
+    recent_ids = {r["ref_id"] for r in recent if r.get("ref_id")}
+
+    eligible = [
+        tracks[tid] for tid in items
+        if tid in tracks and tid not in recent_ids
+    ]
+    if not eligible:
+        # Distingue playlist sem faixas ativas da espera pelo limite de 3 horas.
+        state["_wait_for_tracks_3h"] = bool(tracks)
+        return None, state
+
+    state.pop("_wait_for_tracks_3h", None)
+
+    # Respeita os gêneros configurados para o período quando houver opções.
+    if genres:
+        genre_matches = [t for t in eligible if t.get("genre") in genres]
+        if genre_matches:
+            eligible = genre_matches
+
+    chosen = random.choice(eligible)
+    state["pos"] = (items.index(chosen["id"]) + 1) % len(items)
+    return chosen, state
 
 
 async def advance(business_id):
@@ -121,6 +143,7 @@ async def advance(business_id):
     rules = await get_rules(business_id)
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
+    state.pop("_wait_for_tracks_3h", None)
     item = None
     while state.get("ad_queue") and not item:
         aid = state["ad_queue"].pop(0)
@@ -135,7 +158,7 @@ async def advance(business_id):
             state["ad_queue"] = [a["id"] for a in ads[1:]]
             item = ("ad", ads[0])
     if not item:
-        t, state = await next_track(state, rules, dt)
+        t, state = await next_track(state, rules, dt, business_id)
         if t:
             item = ("music", t)
             state["songs_since_break"] = state.get("songs_since_break", 0) + 1
@@ -185,8 +208,44 @@ async def radio_next(business_id: str | None = None, user=Depends(get_current_us
     bid = await resolve_business(user, business_id)
     item = await advance(bid)
     if not item:
+        state = await db.radio_states.find_one({"business_id": bid}, P) or {}
+        if state.get("_wait_for_tracks_3h"):
+            raise HTTPException(
+                409,
+                "WAITING_TRACKS_3H: Todas as músicas disponíveis foram tocadas nas últimas 3 horas. A rádio tentará novamente."
+            )
         raise HTTPException(409, "Programação vazia: nenhuma música ativa na playlist. Contate a MarkImagem.")
     return item
+
+
+@router.get("/radio/ad-due")
+async def radio_ad_due(business_id: str | None = None, user=Depends(get_current_user)):
+    """Consulta sem consumir a fila se há anúncio elegível para a próxima transição."""
+    bid = await resolve_business(user, business_id)
+    dt = local_now()
+    rules = await get_rules(bid)
+
+    if rules.get("ads_paused") or dt.hour in (rules.get("low_hours") or []):
+        return {"due": False}
+
+    state = await db.radio_states.find_one({"business_id": bid}, P) or {}
+
+    # Se já existe anúncio na fila, só confirma se o primeiro ainda é elegível.
+    queue = state.get("ad_queue") or []
+    if queue:
+        aid = queue[0]
+        ad = await db.ads.find_one(
+            {"id": aid, "business_id": {"$in": [bid, None]}}, P
+        )
+        if ad and ad_is_eligible(ad, dt):
+            return {"due": True}
+        return {"due": False}
+
+    if not break_due(state, rules, dt):
+        return {"due": False}
+
+    ads = await pick_break(bid, rules, dt)
+    return {"due": bool(ads)}
 
 
 @router.get("/radio/status")

@@ -37,13 +37,55 @@ export const PlayButton = ({ size = "lg" }) => {
 };
 
 const VolumeControl = () => {
-  const { volume, setVolume } = useRadio();
+  const { volume, setVolume, adVolume, setAdVolume, enableAdOverlap } = useRadio();
+
   return (
-    <div className="flex items-center gap-3 w-full max-w-[220px]">
-      <button data-testid="radio-mute-btn" aria-label="Silenciar" onClick={() => setVolume(volume > 0 ? 0 : 0.8)} className="text-slate-300 hover:text-white">
-        {volume > 0 ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-      </button>
-      <Slider data-testid="radio-player-volume-slider" value={[Math.round(volume * 100)]} max={100} step={1} onValueChange={(v) => setVolume(v[0] / 100)} aria-label="Volume" />
+    <div className="flex flex-col gap-3 w-full max-w-[280px]">
+      <div className="flex items-center gap-3 w-full">
+        <button
+          data-testid="radio-mute-btn"
+          aria-label="Silenciar música"
+          title="Silenciar música"
+          onClick={() => setVolume(volume > 0 ? 0 : 0.8)}
+          className="text-slate-300 hover:text-white"
+        >
+          {volume > 0 ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+        </button>
+        <div className="flex-1 min-w-0">
+          <div className="flex justify-between text-xs text-slate-300 mb-1">
+            <span>Música</span>
+            <span>{Math.round(volume * 100)}%</span>
+          </div>
+          <Slider
+            data-testid="radio-player-volume-slider"
+            value={[Math.round(volume * 100)]}
+            max={100}
+            step={1}
+            onValueChange={(v) => setVolume(v[0] / 100)}
+            aria-label="Volume da música"
+          />
+        </div>
+      </div>
+
+      {enableAdOverlap && (
+        <div className="flex items-center gap-3 w-full">
+          <Megaphone className="w-5 h-5 shrink-0 text-slate-300" aria-hidden="true" />
+          <div className="flex-1 min-w-0">
+            <div className="flex justify-between text-xs text-slate-300 mb-1">
+              <span>Anúncios</span>
+              <span>{Math.round(adVolume * 100)}%</span>
+            </div>
+            <Slider
+              data-testid="radio-player-ad-volume-slider"
+              value={[Math.round(adVolume * 100)]}
+              max={100}
+              step={1}
+              onValueChange={(v) => setAdVolume(v[0] / 100)}
+              aria-label="Volume dos anúncios"
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 };

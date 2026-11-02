@@ -96,8 +96,8 @@ async def login(body: LoginIn, request: Request, response: Response):
 
 @router.post("/auth/logout")
 async def logout(response: Response):
-    response.delete_cookie("access_token", path="/", secure=True, samesite="none")
-    response.delete_cookie("refresh_token", path="/", secure=True, samesite="none")
+    response.delete_cookie("access_token", path="/", secure=False, samesite="lax")
+    response.delete_cookie("refresh_token", path="/", secure=False, samesite="lax")
     return {"ok": True}
 
 
@@ -121,8 +121,8 @@ async def refresh(request: Request, response: Response):
     user = await db.users.find_one({"id": payload["sub"]}, NOID)
     if not user or not user.get("active", True):
         raise HTTPException(401, "Usuário inválido")
-    response.set_cookie("access_token", make_token(user["id"], "access", 120), httponly=True, secure=True,
-                        samesite="none", max_age=7200, path="/")
+    response.set_cookie("access_token", make_token(user["id"], "access", 120), httponly=True, secure=False,
+                        samesite="lax", max_age=7200, path="/")
     return {"ok": True}
 
 

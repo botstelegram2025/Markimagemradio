@@ -401,13 +401,31 @@ async def ad_maintenance():
     out = {"expired": 0, "started": 0, "alerts": 0}
     async for ad in db.ads.find({"status": {"$in": list(AD_PLAYABLE)}, "end_date": {"$lt": today, "$ne": None}},
                                 P):
-        await db.ads.update_one({"id": ad["id"]}, {"$set": {"status": "expirado", "updated_at": now_iso()},
-                                                   "$push": {"history": {"status": "expirado", "by": "sistema",
-                                                                         "note": "Validade encerrada", "at": now_iso()}}})
+        archived_at = now_iso()
+        await db.ads.update_one(
+            {"id": ad["id"], "status": {"$in": list(AD_PLAYABLE)}},
+            {"$set": {"status": "arquivado", "archived_at": archived_at, "updated_at": archived_at},
+             "$push": {"history": {"status": "arquivado", "by": "sistema",
+                                   "note": "Anúncio arquivado automaticamente: validade encerrada",
+                                   "at": archived_at}}}
+        )
         out["expired"] += 1
         if ad.get("business_id"):
-            await notify("Anúncio expirado", f"'{ad['title']}' saiu do ar por fim da validade. Solicite renovação.",
+            await notify("Anúncio arquivado", f"'{ad['title']}' foi arquivado pelo fim da validade. Solicite a renovação.",
                          business_id=ad["business_id"], link="/cliente/anuncios", kind="warning")
+
+    # Anúncios antigos expirados: iniciam a retenção a partir desta migração.
+    async for ad in db.ads.find({"status": "expirado"}, P):
+        archived_at = now_iso()
+        await db.ads.update_one(
+            {"id": ad["id"], "status": "expirado"},
+            {"$set": {"status": "arquivado", "archived_at": archived_at, "updated_at": archived_at},
+             "$push": {"history": {"status": "arquivado", "by": "sistema",
+                                   "note": "Migrado de expirado para arquivado",
+                                   "at": archived_at}}}
+        )
+        out["expired"] += 1
+
     async for ad in db.ads.find({"status": {"$in": ["agendado", "aprovado"]}}, P):
         if not ad.get("start_date") or ad["start_date"] <= today:
             await db.ads.update_one({"id": ad["id"]}, {"$set": {"status": "em_veiculacao"},
@@ -426,6 +444,116 @@ async def ad_maintenance():
         await db.ads.update_one({"id": ad["id"]}, {"$set": {"expiry_alerted": True}})
         out["alerts"] += 1
     return out
+
+
+async def preview_archived_ads_cleanup():
+    cutoff = (now() - timedelta(days=30)).isoformat()
+    result = {
+        "dry_run": True,
+        "retention_days": 30,
+        "cutoff": cutoff,
+        "eligible_ads": 0,
+        "candidate_files": 0,
+        "safe_file_candidates": 0,
+        "shared_files": 0,
+        "missing_file_records": 0,
+        "ads": []
+    }
+
+    async for ad in db.ads.find(
+        {"status": "arquivado", "archived_at": {"$lte": cutoff}}, P
+    ):
+        aid = ad["id"]
+        result["eligible_ads"] += 1
+
+        file_ids = set()
+        if ad.get("audio_file_id"):
+            file_ids.add(ad["audio_file_id"])
+
+        generations = await db.generated_audio.find(
+            {"ad_id": aid}, P
+        ).to_list(500)
+        for generation in generations:
+            if generation.get("file_id"):
+                file_ids.add(generation["file_id"])
+
+        versions = await db.ad_versions.find(
+            {"ad_id": aid}, P
+        ).to_list(500)
+        for version in versions:
+            for side in ("before", "after"):
+                fid = (version.get(side) or {}).get("audio_file_id")
+                if fid:
+                    file_ids.add(fid)
+
+        ad_report = {
+            "ad_id": aid,
+            "title": ad.get("title", ""),
+            "archived_at": ad.get("archived_at"),
+            "files": []
+        }
+
+        for fid in sorted(file_ids):
+            result["candidate_files"] += 1
+
+            file_doc = await db.files.find_one({"id": fid}, P)
+            if not file_doc:
+                result["missing_file_records"] += 1
+                ad_report["files"].append({
+                    "file_id": fid,
+                    "file_record_exists": False,
+                    "safe_to_remove": False,
+                    "reason": "Registro do arquivo não encontrado"
+                })
+                continue
+
+            refs = {
+                "other_ads": await db.ads.count_documents({
+                    "audio_file_id": fid, "id": {"$ne": aid}
+                }),
+                "other_generations": await db.generated_audio.count_documents({
+                    "file_id": fid, "ad_id": {"$ne": aid}
+                }),
+                "voice_recordings": await db.voice_recordings.count_documents({
+                    "file_id": fid
+                }),
+                "tracks": await db.tracks.count_documents({
+                    "$or": [{"file_id": fid}, {"cover_file_id": fid}]
+                }),
+                "business_logos": await db.businesses.count_documents({
+                    "logo_file_id": fid
+                }),
+                "other_ad_versions": await db.ad_versions.count_documents({
+                    "ad_id": {"$ne": aid},
+                    "$or": [
+                        {"before.audio_file_id": fid},
+                        {"after.audio_file_id": fid}
+                    ]
+                })
+            }
+
+            shared = any(refs.values())
+            if shared:
+                result["shared_files"] += 1
+            else:
+                result["safe_file_candidates"] += 1
+
+            ad_report["files"].append({
+                "file_id": fid,
+                "file_record_exists": True,
+                "is_deleted": file_doc.get("is_deleted", False),
+                "safe_to_remove_after_reference_cleanup": not shared,
+                "references": refs
+            })
+
+        result["ads"].append(ad_report)
+
+    return result
+
+
+@router.get("/admin/maintenance/archived-ads-preview")
+async def archived_ads_cleanup_preview(user=Depends(superadmin)):
+    return await preview_archived_ads_cleanup()
 
 
 async def run_maintenance(run_id):

@@ -160,9 +160,10 @@ async def apply_patch(ad, upd, user, reason):
             after["status"] = "rascunho"
             after["history"] = ad.get("history", []) + [hist("rascunho", user, "Texto alterado: áudio anterior "
                                                                                "retirado da veiculação")]
-    if "end_date" in upd and ad["status"] == "expirado" and upd["end_date"] >= today_str():
+    if "end_date" in upd and ad["status"] in ("expirado", "arquivado") and upd["end_date"] >= today_str():
         after["status"] = publish_status(after) if after.get("audio_file_id") else "rascunho"
         after["expiry_alerted"] = False
+        after.pop("archived_at", None)
         after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
     after["updated_at"] = now_iso()
     after.pop("_id", None)
@@ -196,6 +197,12 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
     if st not in AD_STATUSES:
         raise HTTPException(400, "Status inválido")
     upd = {"status": st, "updated_at": now_iso()}
+    unset_fields = {}
+    if st == "arquivado":
+        if ad.get("status") != "arquivado" or not ad.get("archived_at"):
+            upd["archived_at"] = now_iso()
+    elif ad.get("status") == "arquivado":
+        unset_fields["archived_at"] = ""
     if st in AD_PLAYABLE:
         if not ad.get("audio_file_id"):
             raise HTTPException(400, "Gere ou envie o áudio antes de aprovar/publicar")
@@ -211,7 +218,10 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
                 raise HTTPException(400, f"Limite de {limit} anúncios ativos do plano atingido")
         if not ad.get("approved_by"):
             upd.update({"approved_by": user["email"], "approved_at": now_iso()})
-    await db.ads.update_one({"id": aid}, {"$set": upd, "$push": {"history": hist(st, user, body.reason)}})
+    update_ops = {"$set": upd, "$push": {"history": hist(st, user, body.reason)}}
+    if unset_fields:
+        update_ops["$unset"] = unset_fields
+    await db.ads.update_one({"id": aid}, update_ops)
     await audit(user, "ad_status", "ad", aid, {"from": ad["status"], "to": st}, business_id=ad.get("business_id"))
     if ad.get("business_id") and st in ("em_veiculacao", "agendado", "rejeitado"):
         label = {"em_veiculacao": "está no ar", "agendado": "foi agendado", "rejeitado": "foi rejeitado"}[st]
@@ -410,8 +420,12 @@ async def clone_voice(pid: str, user=Depends(staff)):
     try:
         from elevenlabs.client import AsyncElevenLabs
         cli = AsyncElevenLabs(api_key=s["elevenlabs_api_key"], timeout=120)
-        voice = await cli.voices.ivc.create(name=f"MarkImagem - {prof['name']}", files=files,
-                                            description="Voz oficial MarkImagem (autorizada pelo titular)")
+        voice = await cli.voices.ivc.create(
+            name=f"MarkImagem - {prof['name']}",
+            files=files,
+            description="Voz oficial MarkImagem (autorizada pelo titular)",
+            labels={},
+        )
     except Exception as e:
         await log_error("voice_clone", str(e))
         await db.voice_profiles.update_one({"id": pid}, {"$set": {"status": "erro", "last_error": str(e)[:300]}})

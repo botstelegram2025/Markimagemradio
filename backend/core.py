@@ -80,10 +80,10 @@ def make_token(user_id: str, kind: str, minutes: int) -> str:
 
 
 def set_auth_cookies(response, user_id: str):
-    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True, secure=True,
-                        samesite="none", max_age=7200, path="/")
+    response.set_cookie("access_token", make_token(user_id, "access", 120), httponly=True, secure=False,
+                        samesite="lax", max_age=7200, path="/")
     response.set_cookie("refresh_token", make_token(user_id, "refresh", 60 * 24 * 7), httponly=True,
-                        secure=True, samesite="none", max_age=604800, path="/")
+                        secure=False, samesite="lax", max_age=604800, path="/")
 
 
 def public_user(u: dict) -> dict:
@@ -129,52 +129,58 @@ async def client_business(user: dict) -> dict:
     return biz
 
 
-# ---------- object storage ----------
-STORAGE_BASE = (os.environ.get("INTEGRATION_PROXY_URL") or "").strip() or "https://integrations.emergentagent.com"
-STORAGE_URL = STORAGE_BASE.rstrip("/") + "/objstore/api/v1/storage"
-_storage_key = None
+# ---------- local object storage ----------
+from pathlib import Path as _Path
+
+LOCAL_STORAGE_DIR = _Path(os.environ.get(
+    "LOCAL_STORAGE_DIR", "/opt/markimagemradio-novo/storage"
+)).resolve()
+_storage_ready = False
 _cache: "OrderedDict[str, tuple]" = OrderedDict()
 _CACHE_MAX = 15
 
 
 def init_storage(force=False):
-    global _storage_key
-    if _storage_key and not force:
-        return _storage_key
-    r = requests.post(f"{STORAGE_URL}/init", json={"emergent_key": os.environ["EMERGENT_LLM_KEY"]}, timeout=30)
-    r.raise_for_status()
-    _storage_key = r.json()["storage_key"]
-    return _storage_key
+    global _storage_ready
+    LOCAL_STORAGE_DIR.mkdir(parents=True, exist_ok=True)
+    if not LOCAL_STORAGE_DIR.is_dir():
+        raise RuntimeError("O caminho de armazenamento local não é uma pasta")
+    _storage_ready = True
+    return str(LOCAL_STORAGE_DIR)
+
+
+def _local_path(path):
+    candidate = (LOCAL_STORAGE_DIR / path).resolve()
+    if candidate != LOCAL_STORAGE_DIR and LOCAL_STORAGE_DIR not in candidate.parents:
+        raise ValueError("Caminho de arquivo inválido")
+    return candidate
 
 
 def _put(path, data, ct):
-    for attempt in range(2):
-        r = requests.put(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": init_storage(attempt == 1),
-                         "Content-Type": ct}, data=data, timeout=180)
-        if r.status_code == 404 and attempt == 0:
-            continue
-        r.raise_for_status()
-        return r.json()
+    target = _local_path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temp = target.with_name(target.name + ".tmp")
+    temp.write_bytes(data)
+    temp.replace(target)
+    return {"path": path}
 
 
 def _get(path):
-    for attempt in range(2):
-        r = requests.get(f"{STORAGE_URL}/objects/{path}", headers={"X-Storage-Key": init_storage(attempt == 1)},
-                         timeout=120)
-        if r.status_code == 404 and attempt == 0:
-            continue
-        r.raise_for_status()
-        return r.content, r.headers.get("Content-Type", "application/octet-stream")
+    target = _local_path(path)
+    data = target.read_bytes()
+    return data, "application/octet-stream"
 
 
 async def store_file(kind: str, data: bytes, content_type: str, ext: str, filename: str = "",
                      business_id=None, uploaded_by=None) -> dict:
     fid = new_id()
     owner = business_id or "platform"
-    res = await asyncio.to_thread(_put, f"{APP_NAME}/{kind}/{owner}/{fid}.{ext}", data, content_type)
-    doc = {"id": fid, "path": res["path"], "kind": kind, "business_id": business_id, "content_type": content_type,
-           "size": len(data), "filename": filename, "sha1": hashlib.sha1(data).hexdigest(),
-           "uploaded_by": uploaded_by, "is_deleted": False, "created_at": now_iso()}
+    relative_path = f"{APP_NAME}/{kind}/{owner}/{fid}.{ext}"
+    await asyncio.to_thread(_put, relative_path, data, content_type)
+    doc = {"id": fid, "path": relative_path, "kind": kind, "business_id": business_id,
+           "content_type": content_type, "size": len(data), "filename": filename,
+           "sha1": hashlib.sha1(data).hexdigest(), "uploaded_by": uploaded_by,
+           "is_deleted": False, "created_at": now_iso()}
     await db.files.insert_one(dict(doc))
     _cache_set(fid, (data, content_type))
     return doc
@@ -200,7 +206,7 @@ async def read_file(file_doc: dict):
 
 # ---------- settings (secrets encrypted at rest) ----------
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode()).digest()))
-SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key")
+SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key", "openai_api_key")
 DEFAULT_SETTINGS = {
     "platform_name": "MarkImagem Rádio Web",
     "support_email": "markimagem2014@gmail.com",
@@ -210,6 +216,7 @@ DEFAULT_SETTINGS = {
     "mp_public_key": "",
     "mp_webhook_secret": "",
     "elevenlabs_api_key": "",
+    "openai_api_key": "",
     "elevenlabs_model": "eleven_multilingual_v2",
     "openai_tts_model": "tts-1-hd",
     "default_voice": "openai:onyx",
