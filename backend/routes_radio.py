@@ -90,13 +90,17 @@ async def next_track(state, rules, dt, business_id):
     if state.get("playlist_id") != pl["id"]:
         state["playlist_id"], state["pos"] = pl["id"], 0
 
+    items = pl["items"]
+    n = len(items)
+    if not n:
+        return None, state
+
     genres = []
     for dp in rules.get("dayparts") or []:
         if int(dp.get("start_hour", 0)) <= dt.hour < int(dp.get("end_hour", 24)) and dp.get("genres"):
             genres = dp["genres"]
             break
 
-    items = pl["items"]
     tracks = {
         t["id"]: t
         for t in await db.tracks.find(
@@ -104,7 +108,8 @@ async def next_track(state, rules, dt, business_id):
         ).to_list(50000)
     }
 
-    # Não repetir uma faixa tocada nas últimas 3 horas neste estabelecimento.
+    # Evita repetir músicas tocadas nas últimas três horas neste estabelecimento,
+    # sem alterar a ordem sequencial definida na playlist.
     cutoff = (now() - timedelta(hours=3)).isoformat()
     recent = await db.playback_history.find(
         {
@@ -116,27 +121,34 @@ async def next_track(state, rules, dt, business_id):
     ).to_list(50000)
     recent_ids = {r["ref_id"] for r in recent if r.get("ref_id")}
 
-    eligible = [
-        tracks[tid] for tid in items
-        if tid in tracks and tid not in recent_ids
-    ]
-    if not eligible:
-        # Distingue playlist sem faixas ativas da espera pelo limite de 3 horas.
-        state["_wait_for_tracks_3h"] = bool(tracks)
-        return None, state
+    genre_fallback = None
+    start_pos = int(state.get("pos", 0)) % n
 
-    state.pop("_wait_for_tracks_3h", None)
+    for step in range(n):
+        idx = (start_pos + step) % n
+        track = tracks.get(items[idx])
+        if not track or track["id"] in recent_ids:
+            continue
 
-    # Respeita os gêneros configurados para o período quando houver opções.
-    if genres:
-        genre_matches = [t for t in eligible if t.get("genre") in genres]
-        if genre_matches:
-            eligible = genre_matches
+        if genres and track.get("genre") not in genres:
+            genre_fallback = genre_fallback or (idx, track)
+            continue
 
-    chosen = random.choice(eligible)
-    state["pos"] = (items.index(chosen["id"]) + 1) % len(items)
-    return chosen, state
+        state["pos"] = (idx + 1) % n
+        state.pop("_wait_for_tracks_3h", None)
+        return track, state
 
+    # Se não houver faixa do gênero no horário, usa a primeira faixa elegível
+    # na ordem da playlist, como fallback da regra anterior.
+    if genre_fallback:
+        idx, track = genre_fallback
+        state["pos"] = (idx + 1) % n
+        state.pop("_wait_for_tracks_3h", None)
+        return track, state
+
+    # Diferencia playlist sem faixas ativas da espera pelo limite de três horas.
+    state["_wait_for_tracks_3h"] = bool(tracks)
+    return None, state
 
 async def advance(business_id):
     dt = local_now()
