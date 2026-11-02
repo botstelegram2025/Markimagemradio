@@ -121,11 +121,12 @@ async def next_track(state, rules, dt, business_id):
     # Cada estabelecimento mantém sua própria ordem aleatória. O baralho só é
     # renovado quando todas as faixas ativas da playlist já foram selecionadas.
     # Faixas tocadas nas últimas três horas ficam aguardando e não são descartadas.
-    active_ids = [track_id for track_id in items if track_id in tracks]
-    queue = [
+    active_ids = list(dict.fromkeys(track_id for track_id in items if track_id in tracks))
+    active_id_set = set(active_ids)
+    queue = list(dict.fromkeys(
         track_id for track_id in (state.get("music_queue") or [])
-        if track_id in tracks
-    ]
+        if track_id in active_id_set
+    ))
     queued_ids = set(queue)
     missing_ids = [track_id for track_id in active_ids if track_id not in queued_ids]
     if missing_ids:
