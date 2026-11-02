@@ -10,14 +10,11 @@ from core import (db, now, now_iso, new_id, local_now, get_current_user, require
 router = APIRouter()
 P = {"_id": 0}
 DEFAULT_RULES = {
-    "mode": "every_n", "every_n": 3, "every_minutes": 15, "ads_per_break": 2, "max_break_seconds": 120,
-    "max_ad_seconds_per_hour": 480, "ads_paused": False,
-    "max_repeats_per_hour": 4, "peak_hours": [], "peak_ads_per_break": 3, "low_hours": [],
-    "dayparts": [], "campaign": {"enabled": False, "start_date": "", "end_date": "", "every_n": 1},
+    "ads_paused": False,
+    "dayparts": [],
     "enabled": True,
 }
 RULE_KEYS = tuple(DEFAULT_RULES)
-
 
 async def get_rules(business_id):
     g = await db.programming_rules.find_one({"scope": "global"}, P) or {}
@@ -41,50 +38,43 @@ def ad_publication_order_key(ad):
     )
 
 
-async def pick_break(business_id, rules, dt):
-    ads = await db.ads.find({"business_id": {"$in": [business_id, None]}, "status": {"$in": list(AD_PLAYABLE)}},
-                            P).to_list(500)
-    ads = [a for a in ads if ad_is_eligible(a, dt)]
-    if not ads:
-        return []
-    since = (now() - timedelta(hours=1)).isoformat()
-    recent = await db.playback_history.find({"business_id": business_id, "type": "ad", "started_at": {"$gte": since}},
-                                            P).to_list(2000)
-    used = sum(r.get("duration", 0) for r in recent)
-    counts = {}
-    for r in recent:
-        counts[r["ref_id"]] = counts.get(r["ref_id"], 0) + 1
-    cap = int(rules["max_repeats_per_hour"] or 99)
-    ads = [a for a in ads if counts.get(a["id"], 0) < min(cap, int(a.get("frequency_per_hour") or 99) or 99)]
-
-    # Fila única: anúncio publicado mais recentemente primeiro.
-    # A ordenação estável mantém a ordem original entre publicações com o mesmo horário.
+async def eligible_ads(business_id, dt):
+    """Retorna anúncios válidos, sem limite de repetições ou de execuções por hora."""
+    ads = await db.ads.find(
+        {"business_id": {"$in": [business_id, None]}, "status": {"$in": list(AD_PLAYABLE)}},
+        P,
+    ).to_list(500)
+    ads = [ad for ad in ads if ad_is_eligible(ad, dt)]
     ads.sort(key=ad_publication_order_key, reverse=True)
-    n = rules["peak_ads_per_break"] if dt.hour in (rules.get("peak_hours") or []) else rules["ads_per_break"]
-    budget = float(rules["max_ad_seconds_per_hour"] or 1e9) - used
-    out, total = [], 0.0
-    for a in ads:
-        d = float(a.get("duration") or 0)
-        if len(out) >= int(n) or total + d > float(rules["max_break_seconds"]) or total + d > budget:
-            continue
-        out.append(a)
-        total += d
-    return out
+    return ads
 
 
-def break_due(state, rules, dt):
-    if rules["ads_paused"] or dt.hour in (rules.get("low_hours") or []):
-        return False
-    every_n = int(rules["every_n"] or 1)
-    camp = rules.get("campaign") or {}
-    d = dt.date().isoformat()
-    if camp.get("enabled") and camp.get("start_date", "") <= d <= (camp.get("end_date") or "9999"):
-        every_n = int(camp.get("every_n") or 1)
-    if rules["mode"] == "time":
-        lb = state.get("last_break_at")
-        return not lb or datetime.fromisoformat(lb) + timedelta(minutes=int(rules["every_minutes"])) <= now()
-    return state.get("songs_since_break", 0) >= every_n
+def select_next_ad(state, ads):
+    """Percorre os anúncios elegíveis em rodízio; um único anúncio pode repetir sempre."""
+    if not ads:
+        state["ad_queue"] = []
+        return None
 
+    by_id = {ad["id"]: ad for ad in ads}
+    queue = []
+    seen = set()
+
+    # Aproveita a fila gravada, removendo anúncios que deixaram de ser elegíveis.
+    for ad_id in state.get("ad_queue") or []:
+        if ad_id in by_id and ad_id not in seen:
+            queue.append(ad_id)
+            seen.add(ad_id)
+
+    # Inclui anúncios novos na ordem da publicação.
+    for ad in ads:
+        if ad["id"] not in seen:
+            queue.append(ad["id"])
+            seen.add(ad["id"])
+
+    selected_id = queue.pop(0)
+    queue.append(selected_id)
+    state["ad_queue"] = queue
+    return by_id[selected_id]
 
 async def next_track(state, rules, dt, business_id):
     pl = await db.playlists.find_one({"active": True}, P)
@@ -160,42 +150,37 @@ async def advance(business_id):
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
+    if state.get("sequence_version") != "music_ad_v1":
+        # Zera contadores e filas do modelo antigo apenas na primeira execução
+        # após a atualização, para iniciar com música e seguir o novo ciclo.
+        state["songs_since_break"] = 0
+        state["ad_queue"] = []
+        state["sequence_version"] = "music_ad_v1"
     item = None
 
-    # Reordena também filas já existentes, criadas antes desta regra,
-    # sem descartar anúncios pendentes.
-    queued_ids = state.get("ad_queue") or []
-    if queued_ids:
-        queued_ads = await db.ads.find(
-            {"id": {"$in": queued_ids}, "business_id": {"$in": [business_id, None]}}, P
-        ).to_list(500)
-        queued_by_id = {ad["id"]: ad for ad in queued_ads}
-        pending = [queued_by_id[aid] for aid in queued_ids if aid in queued_by_id]
-        pending.sort(key=ad_publication_order_key, reverse=True)
-        state["ad_queue"] = [ad["id"] for ad in pending]
-
-    while state.get("ad_queue") and not item:
-        aid = state["ad_queue"].pop(0)
-        ad = await db.ads.find_one({"id": aid, "business_id": {"$in": [business_id, None]}}, P)
-        if ad and ad_is_eligible(ad, dt) and not rules["ads_paused"]:
+    # Ciclo fixo: uma música e, na transição seguinte, um anúncio.
+    # Se os anúncios estiverem pausados ou não houver nenhum elegível,
+    # a rádio continua com música e tenta novamente na próxima transição.
+    ad_due = int(state.get("songs_since_break", 0) or 0) >= 1
+    if ad_due and not rules.get("ads_paused"):
+        ads = await eligible_ads(business_id, dt)
+        ad = select_next_ad(state, ads)
+        if ad:
             item = ("ad", ad)
-    if not item and break_due(state, rules, dt):
-        ads = await pick_break(business_id, rules, dt)
-        state["songs_since_break"] = 0
-        state["last_break_at"] = now_iso()
-        if ads:
-            state["ad_queue"] = [a["id"] for a in ads[1:]]
-            item = ("ad", ads[0])
+            state["songs_since_break"] = 0
+
     if not item:
-        t, state = await next_track(state, rules, dt, business_id)
-        if t:
-            item = ("music", t)
-            state["songs_since_break"] = state.get("songs_since_break", 0) + 1
-            state["recent_tracks"] = ([t["id"]] + state.get("recent_tracks", []))[:20]
+        track, state = await next_track(state, rules, dt, business_id)
+        if track:
+            item = ("music", track)
+            state["songs_since_break"] = 1
+            state["recent_tracks"] = ([track["id"]] + state.get("recent_tracks", []))[:20]
+
     if not item:
         state["current"] = None
         await db.radio_states.replace_one({"business_id": business_id}, state, upsert=True)
         return None
+
     kind, doc = item
     if kind == "ad":
         out = {"type": "ad", "id": doc["id"], "title": doc["title"], "artist": doc.get("business_name", ""),
@@ -207,6 +192,7 @@ async def advance(business_id):
                "duration": doc.get("duration", 0), "media_url": media_url(doc["file_id"]),
                "cover_url": media_url(doc.get("cover_file_id")), "genre": doc.get("genre")}
         await db.tracks.update_one({"id": doc["id"]}, {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}})
+
     hid = new_id()
     out["history_id"] = hid
     out["started_at"] = now_iso()
@@ -247,34 +233,21 @@ async def radio_next(business_id: str | None = None, user=Depends(get_current_us
     return item
 
 
+
 @router.get("/radio/ad-due")
 async def radio_ad_due(business_id: str | None = None, user=Depends(get_current_user)):
-    """Consulta sem consumir a fila se há anúncio elegível para a próxima transição."""
+    """Consulta se há anúncio disponível após a música atual, sem consumir a fila."""
     bid = await resolve_business(user, business_id)
     dt = local_now()
     rules = await get_rules(bid)
-
-    if rules.get("ads_paused") or dt.hour in (rules.get("low_hours") or []):
+    if rules.get("ads_paused"):
         return {"due": False}
 
     state = await db.radio_states.find_one({"business_id": bid}, P) or {}
-
-    # Se já existe anúncio na fila, só confirma se o primeiro ainda é elegível.
-    queue = state.get("ad_queue") or []
-    if queue:
-        aid = queue[0]
-        ad = await db.ads.find_one(
-            {"id": aid, "business_id": {"$in": [bid, None]}}, P
-        )
-        if ad and ad_is_eligible(ad, dt):
-            return {"due": True}
+    if int(state.get("songs_since_break", 0) or 0) < 1:
         return {"due": False}
 
-    if not break_due(state, rules, dt):
-        return {"due": False}
-
-    ads = await pick_break(bid, rules, dt)
-    return {"due": bool(ads)}
+    return {"due": bool(await eligible_ads(bid, dt))}
 
 
 @router.get("/radio/status")
@@ -451,12 +424,16 @@ async def admin_history(business_id: str = "", type: str = "", user=Depends(requ
 
 
 def public_programming_rules(doc):
-    # Ignora campos antigos de prioridade mantidos em documentos legados.
+    """Oculta as antigas opções de intervalo e repetição já descontinuadas."""
     clean = dict(doc or {})
-    clean.pop("order", None)
-    clean.pop("priority_categories", None)
+    for key in (
+        "_id", "order", "priority_categories", "mode", "every_n", "every_minutes",
+        "ads_per_break", "max_break_seconds", "max_ad_seconds_per_hour",
+        "max_repeats_per_hour", "peak_hours", "peak_ads_per_break", "low_hours",
+        "campaign",
+    ):
+        clean.pop(key, None)
     return clean
-
 
 @router.get("/admin/programming/rules")
 async def get_global_rules(business_id: str = "", user=Depends(require_roles(*STAFF))):
@@ -472,12 +449,12 @@ async def get_global_rules(business_id: str = "", user=Depends(require_roles(*ST
 @router.put("/admin/programming/rules")
 async def put_rules(body: dict, business_id: str = "", user=Depends(require_roles(ROLE_SUPER))):
     clean = {k: body[k] for k in RULE_KEYS if k in body}
-    if clean.get("mode") not in (None, "every_n", "time", "custom"):
-        raise HTTPException(400, "Modo inválido")
-    for k in ("every_n", "every_minutes", "ads_per_break", "max_break_seconds", "max_ad_seconds_per_hour",
-              "max_repeats_per_hour", "peak_ads_per_break"):
-        if k in clean and (not isinstance(clean[k], (int, float)) or clean[k] < 0):
-            raise HTTPException(400, f"Valor inválido para {k}")
+    for key in ("ads_paused", "enabled"):
+        if key in clean and not isinstance(clean[key], bool):
+            raise HTTPException(400, f"Valor inválido para {key}")
+    if "dayparts" in clean and not isinstance(clean["dayparts"], list):
+        raise HTTPException(400, "Valor inválido para dayparts")
+
     q = {"scope": "business", "business_id": business_id} if business_id else {"scope": "global"}
     await db.programming_rules.update_one(q, {"$set": {**clean, **q, "updated_at": now_iso()}}, upsert=True)
     await audit(user, "rules_update", "programming_rules", business_id or "global", clean)

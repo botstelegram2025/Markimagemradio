@@ -1,16 +1,10 @@
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { PageHeader, Panel, Loading, Field, NativeSelect } from "@/components/common";
 import { api, errMsg } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
-
-const PRESETS = [["1", "Após cada música"], ["2", "A cada 2 músicas"], ["3", "A cada 3 músicas"], ["4", "A cada 4 músicas"], ["5", "A cada 5 músicas"], ["time", "Por tempo decorrido"], ["custom", "Programação personalizada"]];
-const NUM = [["ads_per_break", "Anúncios por intervalo"], ["max_break_seconds", "Duração máxima do intervalo (s)"], ["max_ad_seconds_per_hour", "Publicidade máxima por hora (s)"], ["max_repeats_per_hour", "Limite de repetição do mesmo anúncio por hora"], ["peak_ads_per_break", "Anúncios por intervalo no horário de pico"]];
-const hoursToStr = (a) => (a || []).join(", ");
-const strToHours = (s) => s.split(",").map((x) => parseInt(x, 10)).filter((n) => n >= 0 && n < 24);
 
 export default function Breaks() {
   const [r, setR] = useState(null);
@@ -18,75 +12,91 @@ export default function Breaks() {
   const [clients, setClients] = useState([]);
   const { user } = useAuth();
   const canEdit = user.role === "superadmin";
+
   useEffect(() => {
     api.get("/admin/clients").then((x) => setClients(x.data));
   }, []);
+
   useEffect(() => {
     setR(null);
     api.get("/admin/programming/rules", { params: { business_id: biz } }).then((x) => setR(x.data));
   }, [biz]);
+
   if (!r) return <Loading />;
-  const preset = r.mode === "every_n" ? String(r.every_n) : r.mode;
-  const setPreset = (v) => (["time", "custom"].includes(v) ? setR({ ...r, mode: v }) : setR({ ...r, mode: "every_n", every_n: Number(v) }));
+
   const save = async () => {
     try {
-      const body = { ...r };
-      NUM.concat([["every_n"], ["every_minutes"]]).forEach(([k]) => { body[k] = Number(body[k] || 0); });
-      if (body.mode === "custom") body.mode = "every_n";
-      await api.put("/admin/programming/rules", body, { params: { business_id: biz } });
-      toast.success("Regras salvas. Valem a partir do próximo item da programação.");
+      await api.put("/admin/programming/rules", {
+        ads_paused: Boolean(r.ads_paused),
+        enabled: Boolean(r.enabled),
+      }, { params: { business_id: biz } });
+      toast.success("Configuração salva. A sequência fixa vale a partir da próxima transição.");
     } catch (e) {
       toast.error(errMsg(e));
     }
   };
-  const camp = r.campaign || {};
+
   return (
     <div className="space-y-6">
-      <PageHeader title="Programação de Intervalos" subtitle="Defina quando e quantos anúncios entram entre as músicas. Sem anúncios válidos, a rádio segue só com música.">
-        {canEdit && <Button data-testid="breaks-save-btn" className="rounded-full" onClick={save}>Salvar regras</Button>}
+      <PageHeader
+        title="Intervalos comerciais"
+        subtitle="A programação é fixa: uma música e, em seguida, um anúncio. Não há limite de repetições por hora."
+      >
+        {canEdit && <Button data-testid="breaks-save-btn" className="rounded-full" onClick={save}>Salvar configuração</Button>}
       </PageHeader>
+
       <Panel>
-        <Field label="Escopo das regras" hint="Regras específicas por cliente dependem do plano (intervalos personalizados).">
-          <NativeSelect testid="breaks-scope-select" value={biz} onChange={setBiz}><option value="">Global (todas as rádios)</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect>
+        <Field label="Escopo da configuração" hint="O controle pode ser aplicado globalmente ou individualmente a um cliente.">
+          <NativeSelect testid="breaks-scope-select" value={biz} onChange={setBiz}>
+            <option value="">Global (todas as rádios)</option>
+            {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+          </NativeSelect>
         </Field>
-        {biz && <label className="flex items-center gap-3 text-sm mt-4"><Switch data-testid="breaks-override-switch" checked={!!r.enabled} onCheckedChange={(v) => setR({ ...r, enabled: v })} />Usar regras próprias para este cliente</label>}
+        {biz && (
+          <label className="flex items-center gap-3 text-sm mt-4">
+            <Switch
+              data-testid="breaks-override-switch"
+              checked={!!r.enabled}
+              onCheckedChange={(value) => setR({ ...r, enabled: value })}
+            />
+            Usar configuração própria para este cliente
+          </label>
+        )}
       </Panel>
-      <div className="grid lg:grid-cols-2 gap-6">
-        <Panel title="Frequência">
-          <div className="space-y-4">
-            <Field label="Intervalo entre anúncios"><NativeSelect testid="breaks-preset-select" value={preset} onChange={setPreset}>{PRESETS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</NativeSelect></Field>
-            {r.mode === "time" && <Field label="Minutos entre intervalos"><Input data-testid="breaks-minutes-input" type="number" min={1} value={r.every_minutes} onChange={(e) => setR({ ...r, every_minutes: e.target.value })} /></Field>}
-            {r.mode === "custom" && <Field label="A cada N músicas"><Input type="number" min={1} value={r.every_n} onChange={(e) => setR({ ...r, every_n: e.target.value })} /></Field>}
-            {NUM.map(([k, l]) => <Field key={k} label={l}><Input data-testid={`breaks-${k}-input`} type="number" min={0} value={r[k]} onChange={(e) => setR({ ...r, [k]: e.target.value })} /></Field>)}
-          </div>
-        </Panel>
-        <div className="space-y-6">
-          <Panel title="Fila única de anúncios">
-            <p className="text-sm text-slate-400 leading-relaxed">
-              Todos os anúncios elegíveis entram em uma fila única. O mais recentemente publicado toca primeiro;
-              os anteriores seguem em ordem cronológica. Frequência máxima, horários e limites dos intervalos continuam sendo respeitados.
-            </p>
-          </Panel>
-          <Panel title="Intensidade e pausas">
-            <div className="space-y-4">
-              <label className="flex items-center gap-3 text-sm"><Switch data-testid="breaks-paused-switch" checked={!!r.ads_paused} onCheckedChange={(v) => setR({ ...r, ads_paused: v })} />Pausar temporariamente todos os anúncios</label>
-              <Field label="Horários de pico (mais anúncios)" hint="Horas separadas por vírgula, ex.: 11, 12, 17, 18"><Input data-testid="breaks-peak-hours-input" defaultValue={hoursToStr(r.peak_hours)} onBlur={(e) => setR({ ...r, peak_hours: strToHours(e.target.value) })} /></Field>
-              <Field label="Horários sem anúncios (menor intensidade)" hint="Ex.: 7, 22"><Input data-testid="breaks-low-hours-input" defaultValue={hoursToStr(r.low_hours)} onBlur={(e) => setR({ ...r, low_hours: strToHours(e.target.value) })} /></Field>
-            </div>
-          </Panel>
-          <Panel title="Intervalo especial de campanha">
-            <div className="space-y-4">
-              <label className="flex items-center gap-3 text-sm"><Switch data-testid="breaks-campaign-switch" checked={!!camp.enabled} onCheckedChange={(v) => setR({ ...r, campaign: { ...camp, enabled: v } })} />Ativar campanha</label>
-              <div className="grid grid-cols-3 gap-3">
-                <Field label="Início"><Input type="date" value={camp.start_date || ""} onChange={(e) => setR({ ...r, campaign: { ...camp, start_date: e.target.value } })} /></Field>
-                <Field label="Fim"><Input type="date" value={camp.end_date || ""} onChange={(e) => setR({ ...r, campaign: { ...camp, end_date: e.target.value } })} /></Field>
-                <Field label="A cada N músicas"><Input type="number" min={1} value={camp.every_n || 1} onChange={(e) => setR({ ...r, campaign: { ...camp, every_n: Number(e.target.value) } })} /></Field>
-              </div>
-            </div>
-          </Panel>
+
+      <Panel title="Sequência automática da rádio">
+        <div className="rounded-xl border border-border bg-secondary/30 p-5 space-y-2">
+          <p className="text-lg font-semibold">1 música + 1 anúncio</p>
+          <p className="text-sm text-slate-300 leading-relaxed">
+            A cada música, a rádio tenta reproduzir exatamente um anúncio antes da próxima música.
+            O anúncio entra nos segundos finais da música, que continua tocando em volume baixo.
+            Quando o anúncio termina, a música restante é encerrada junto e a próxima faixa começa.
+            Quando houver vários anúncios válidos, eles serão alternados em fila, começando pelo mais
+            recentemente publicado. Ao chegar ao fim da fila, a sequência recomeça.
+          </p>
+          <p className="text-sm text-slate-400 leading-relaxed">
+            Mesmo que exista apenas um anúncio em veiculação, ele poderá tocar novamente após cada música.
+            A validade, os dias e os horários definidos no cadastro de cada anúncio continuam sendo respeitados.
+          </p>
         </div>
-      </div>
-      {!canEdit && <p className="text-sm text-slate-500">Somente o superadministrador pode alterar estas regras.</p>}
+      </Panel>
+
+      <Panel title="Controle de veiculação">
+        <label className="flex items-center gap-3 text-sm">
+          <Switch
+            data-testid="breaks-paused-switch"
+            checked={!!r.ads_paused}
+            onCheckedChange={(value) => setR({ ...r, ads_paused: value })}
+          />
+          Pausar temporariamente todos os anúncios
+        </label>
+        <p className="text-xs text-slate-500 mt-3">
+          Quando a pausa estiver ativa, a rádio continuará tocando músicas. O ciclo de anúncios será retomado
+          automaticamente quando a pausa for desativada.
+        </p>
+      </Panel>
+
+      {!canEdit && <p className="text-sm text-slate-500">Somente o superadministrador pode alterar esta configuração.</p>}
     </div>
   );
 }

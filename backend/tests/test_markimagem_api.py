@@ -252,22 +252,33 @@ class TestAds:
 class TestRadio:
     def test_rules_and_interleave(self, admin, client_a):
         orig = admin.get(f"{API}/admin/programming/rules").json()
-        S["orig_rules"] = {k: orig.get(k) for k in ("every_n", "ads_paused") if k in orig}
-        r = admin.put(f"{API}/admin/programming/rules", json={"every_n": 1, "ads_paused": False})
-        assert r.status_code == 200 and r.json()["every_n"] == 1
-        items = [client_a.post(f"{API}/radio/next").json() for _ in range(8)]
-        types = [i["type"] for i in items]
-        print("sequence", [(i["type"], i["title"]) for i in items])
-        assert "music" in types and "ad" in types
+        S["orig_rules"] = {"ads_paused": orig.get("ads_paused", False)}
+        r = admin.put(f"{API}/admin/programming/rules", json={"ads_paused": False})
+        assert r.status_code == 200
+        assert "every_n" not in r.json() and "max_repeats_per_hour" not in r.json()
+
+        first = client_a.post(f"{API}/radio/next").json()
+        assert first["type"] == "music", first
+        assert client_a.get(f"{API}/radio/ad-due").json()["due"] is True
+        second = client_a.post(f"{API}/radio/next").json()
+        assert second["type"] == "ad" and second["id"] == S["ad"], second
+        third = client_a.post(f"{API}/radio/next").json()
+        assert third["type"] == "music", third
+        fourth = client_a.post(f"{API}/radio/next").json()
+        assert fourth["type"] == "ad", fourth
+
+        items = [first, second, third, fourth]
         assert all(i["id"] not in S.get("expired_ids", []) for i in items)
-        ad_ids = {i["id"] for i in items if i["type"] == "ad"}
-        assert S["ad"] in ad_ids, "client's own ad should air"
+        assert [i["type"] for i in items] == ["music", "ad", "music", "ad"]
+        assert [i["id"] for i in items if i["type"] == "ad"][0] == S["ad"], (
+            "the newly published customer ad should be selected first"
+        )
 
     def test_ads_paused(self, admin, client_a):
         admin.put(f"{API}/admin/programming/rules", json={"ads_paused": True})
         items = [client_a.post(f"{API}/radio/next").json()["type"] for _ in range(5)]
         assert set(items) == {"music"}, items
-        admin.put(f"{API}/admin/programming/rules", json={"every_n": 3, "ads_paused": False})
+        admin.put(f"{API}/admin/programming/rules", json={"ads_paused": False})
 
     def test_operator_cannot_change_rules(self, operator):
         assert operator.put(f"{API}/admin/programming/rules", json={"every_n": 1}).status_code == 403

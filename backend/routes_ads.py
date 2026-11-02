@@ -15,8 +15,7 @@ from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_
 router = APIRouter()
 staff = require_roles(*STAFF)
 P = {"_id": 0}
-VERSIONED = ("title", "text", "category_id", "start_date", "end_date", "days", "hour_start", "hour_end",
-             "frequency_per_hour")
+VERSIONED = ("title", "text", "category_id", "start_date", "end_date", "days", "hour_start", "hour_end")
 
 
 class AdIn(BaseModel):
@@ -29,7 +28,6 @@ class AdIn(BaseModel):
     days: list[int] = []
     hour_start: str | None = None
     hour_end: str | None = None
-    frequency_per_hour: int = Field(default=2, ge=0, le=30)
     voice: str | None = None
     style: str | None = None
 
@@ -44,7 +42,6 @@ class AdPatch(BaseModel):
     days: list[int] | None = None
     hour_start: str | None = None
     hour_end: str | None = None
-    frequency_per_hour: int | None = None
     reason: str = ""
 
 

@@ -112,7 +112,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
   if (!adId) return null;
   const set = (k, v) => setAd({ ...ad, [k]: v });
   const save = async (silent) => {
-    const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", frequency_per_hour: Number(ad.frequency_per_hour), reason: "Edição no editor" };
+    const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", reason: "Edição no editor" };
     const { data } = await api.patch(`/admin/ads/${ad.id}`, body);
     setAd(data);
     if (!silent) toast.success("Rascunho salvo");
@@ -182,7 +182,6 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <Field label="Validade (último dia)"><Input data-testid="ad-end-date-input" type="date" value={ad.end_date || ""} onChange={(e) => set("end_date", e.target.value)} /></Field>
                   <Field label="Horário inicial"><Input type="time" value={ad.hour_start || ""} onChange={(e) => set("hour_start", e.target.value)} /></Field>
                   <Field label="Horário final"><Input type="time" value={ad.hour_end || ""} onChange={(e) => set("hour_end", e.target.value)} /></Field>
-                  <Field label="Frequência máxima por hora"><Input type="number" min={0} max={30} value={ad.frequency_per_hour} onChange={(e) => set("frequency_per_hour", e.target.value)} /></Field>
                 </div>
                 <Field label="Dias permitidos (nenhum = todos)">
                   <div className="flex flex-wrap gap-2">{WEEKDAYS.map((d, i) => <button type="button" key={d} onClick={() => toggleDay(i)} data-testid={`ad-day-${i}`} className={`px-3 py-1.5 rounded-full text-xs border ${(ad.days || []).includes(i) ? "bg-primary border-primary text-white" : "border-border text-slate-400"}`}>{d}</button>)}</div>

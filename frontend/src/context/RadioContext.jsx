@@ -215,13 +215,12 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       overlayActiveRef.current = false;
       if (fadeTimerRef.current) clearInterval(fadeTimerRef.current);
       fadeTimerRef.current = null;
-      a.volume = mainItemRef.current?.type === "ad" ? adVolume : volume;
-      if (mainEndedRef.current) {
-        mainEndedRef.current = false;
-        loadNext();
-      } else {
-        setItem(mainItemRef.current);
-      }
+
+      // O anúncio e a música terminam juntos: interrompe eventual sobra da música
+      // e avança imediatamente para a próxima faixa da programação.
+      mainEndedRef.current = false;
+      a.pause();
+      loadNext();
     };
 
     const onPlaying = () => { setConn("live"); setPlaying(true); setError(""); };
