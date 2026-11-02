@@ -343,6 +343,20 @@ class TestSettingsReports:
         admin.put(f"{API}/admin/settings", json={"mp_access_token": ""})
         assert admin.get(f"{API}/admin/settings").json()["mp_access_token"] == ""
 
+    def test_playlist_hours_limit(self, admin):
+        original = admin.get(f"{API}/admin/settings").json().get("playlist_max_hours", 12)
+        try:
+            accepted = admin.put(f"{API}/admin/settings", json={"playlist_max_hours": 48})
+            assert accepted.status_code == 200, accepted.text
+            assert accepted.json()["playlist_max_hours"] == 48
+
+            rejected = admin.put(f"{API}/admin/settings", json={"playlist_max_hours": 49})
+            assert rejected.status_code == 400, rejected.text
+            assert admin.get(f"{API}/admin/settings").json()["playlist_max_hours"] == 48
+        finally:
+            restored = admin.put(f"{API}/admin/settings", json={"playlist_max_hours": original})
+            assert restored.status_code == 200, restored.text
+
     def test_webhook_invalid_signature(self):
         r = requests.post(f"{API}/billing/webhook?data.id=1", json={"type": "payment", "data": {"id": "1"}},
                           headers={"x-signature": "ts=1,v1=abc"})

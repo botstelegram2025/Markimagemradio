@@ -25,6 +25,7 @@ logger = logging.getLogger("markimagem")
 logging.basicConfig(level=logging.INFO)
 
 APP_NAME = "markimagem-radio"
+MAX_PLAYLIST_HOURS = 48
 TZ = ZoneInfo("America/Sao_Paulo")
 NOID = {"_id": 0}
 JWT_SECRET = os.environ["JWT_SECRET"]
@@ -325,13 +326,20 @@ DEFAULT_SETTINGS = {
     "suspend_radio_when_overdue": True,
     "expiry_alert_days": 3,
     "email_enabled": False,
-    "playlist_max_hours": 12,
+    "playlist_max_hours": MAX_PLAYLIST_HOURS,
 }
 
 
 async def get_settings(secrets=False) -> dict:
     doc = await db.system_settings.find_one({"key": "general"}, NOID) or {}
     s = {**DEFAULT_SETTINGS, **doc.get("values", {})}
+    try:
+        playlist_hours = float(s.get("playlist_max_hours", MAX_PLAYLIST_HOURS))
+        if not 1 <= playlist_hours <= MAX_PLAYLIST_HOURS or not playlist_hours.is_integer():
+            raise ValueError
+        s["playlist_max_hours"] = int(playlist_hours)
+    except (TypeError, ValueError, OverflowError):
+        s["playlist_max_hours"] = MAX_PLAYLIST_HOURS
     for k in SECRET_KEYS:
         v = s.get(k) or ""
         if v:
@@ -349,6 +357,14 @@ async def save_settings(patch: dict):
     for k, v in patch.items():
         if k not in DEFAULT_SETTINGS:
             continue
+        if k == "playlist_max_hours":
+            try:
+                hours = float(v)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, "A duração da playlist deve ser um número inteiro entre 1 e 48 horas.")
+            if not 1 <= hours <= MAX_PLAYLIST_HOURS or not hours.is_integer():
+                raise HTTPException(400, "A duração máxima da playlist é de 48 horas.")
+            v = int(hours)
         if k in SECRET_KEYS:
             if v is None or str(v).startswith("••••"):
                 continue

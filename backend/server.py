@@ -83,6 +83,11 @@ async def startup():
         for k in keys:
             await db[coll].create_index(k)
 
+    # Índices compostos para localizar faixas da playlist e histórico recente
+    # sem varrer coleções inteiras a cada troca de música.
+    await db.tracks.create_index([("id", 1), ("status", 1)])
+    await db.playback_history.create_index([("business_id", 1), ("type", 1), ("started_at", 1)])
+
     email, pwd = os.environ["ADMIN_EMAIL"].lower(), os.environ["ADMIN_PASSWORD"]
     admin = await db.users.find_one({"email": email})
     if not admin:
