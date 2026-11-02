@@ -342,8 +342,8 @@ async def radio_presence(body: RadioPresenceIn, user=Depends(require_roles(ROLE_
 
 @router.get("/admin/radio/online")
 async def admin_radio_online(user=Depends(require_roles(*STAFF))):
-    """Lista estabelecimentos com heartbeat recente, agrupando sessões por cliente."""
-    cutoff = (now() - timedelta(seconds=45)).isoformat()
+    """Lista estabelecimentos online, agrupando usuários conectados."""
+    cutoff = (now() - timedelta(seconds=90)).isoformat()
     presences = await db.client_presence.find(
         {"last_seen": {"$gte": cutoff}}, P
     ).sort("last_seen", -1).to_list(5000)
@@ -363,21 +363,21 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
         grouped.setdefault(business_id, []).append(presence)
 
     clients = []
-    for business_id, sessions in grouped.items():
+    for business_id, connected_users in grouped.items():
         business = business_by_id[business_id]
         active_sessions = [
-            p for p in sessions if p.get("playing") and p.get("current")
+            p for p in connected_users if p.get("playing") and p.get("current")
         ]
-        selected = active_sessions[0] if active_sessions else sessions[0]
+        selected = active_connected_users[0] if active_sessions else connected_users[0]
         clients.append({
             "business_id": business_id,
             "business_name": business.get("name") or "Estabelecimento",
             "business_status": business.get("status") or "ativo",
-            "users_online": len(sessions),
+            "users_online": len(connected_users),
             "playing": bool(active_sessions),
             "connection": selected.get("connection") or "idle",
             "current": selected.get("current") if active_sessions else None,
-            "last_seen": sessions[0].get("last_seen"),
+            "last_seen": connected_users[0].get("last_seen"),
         })
 
     clients.sort(key=lambda c: c["business_name"].casefold())
@@ -386,7 +386,7 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
         "users_online_total": len(presences),
         "clients": clients,
         "updated_at": now_iso(),
-        "offline_after_seconds": 45,
+        "offline_after_seconds": 90,
     }
 
 
