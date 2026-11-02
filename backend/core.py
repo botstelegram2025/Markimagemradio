@@ -234,11 +234,6 @@ async def audit_local_storage(sample_limit: int = 20) -> dict:
 
     async for doc in db.files.find({}, {"id": 1, "path": 1, "size": 1, "is_deleted": 1}):
         result["records_total"] += 1
-        if doc.get("is_deleted"):
-            result["records_deleted"] += 1
-            continue
-
-        result["records_checked"] += 1
         fid = doc.get("id")
         try:
             relative_path = doc.get("path")
@@ -247,10 +242,19 @@ async def audit_local_storage(sample_limit: int = 20) -> dict:
             target = _local_path(relative_path)
             recorded_paths.add(target)
         except (TypeError, ValueError, OSError) as exc:
-            result["invalid_paths"] += 1
-            if len(result["sample_invalid"]) < sample_limit:
-                result["sample_invalid"].append({"file_id": fid, "reason": str(exc)})
+            if not doc.get("is_deleted"):
+                result["invalid_paths"] += 1
+                if len(result["sample_invalid"]) < sample_limit:
+                    result["sample_invalid"].append({"file_id": fid, "reason": str(exc)})
+            if doc.get("is_deleted"):
+                result["records_deleted"] += 1
             continue
+
+        if doc.get("is_deleted"):
+            result["records_deleted"] += 1
+            continue
+
+        result["records_checked"] += 1
 
         try:
             stat = target.stat()
