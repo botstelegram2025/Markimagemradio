@@ -164,7 +164,12 @@ async def apply_patch(ad, upd, user, reason):
         after.pop("archived_at", None)
         after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
     if after.get("status") in AD_PLAYABLE and ad.get("status") not in AD_PLAYABLE:
-        after["published_at"] = now_iso()
+        starts_in_future = bool(after.get("start_date") and after["start_date"] > today_str())
+        if after.get("status") == "agendado" or starts_in_future:
+            # A posição na fila só é definida quando a veiculação realmente começa.
+            after.pop("published_at", None)
+        else:
+            after["published_at"] = now_iso()
     after["updated_at"] = now_iso()
     after.pop("_id", None)
     await db.ads.replace_one({"id": ad["id"]}, after)
@@ -205,7 +210,11 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
         unset_fields["archived_at"] = ""
     if st in AD_PLAYABLE:
         if ad.get("status") not in AD_PLAYABLE:
-            upd["published_at"] = now_iso()
+            starts_in_future = bool(ad.get("start_date") and ad["start_date"] > today_str())
+            if st == "agendado" or starts_in_future:
+                unset_fields["published_at"] = ""
+            else:
+                upd["published_at"] = now_iso()
         if not ad.get("audio_file_id"):
             raise HTTPException(400, "Gere ou envie o áudio antes de aprovar/publicar")
         if ad.get("end_date") and ad["end_date"] < today_str():
