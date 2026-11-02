@@ -326,7 +326,7 @@ async def radio_presence(body: RadioPresenceIn, user=Depends(require_roles(ROLE_
 
     last_seen = now_iso()
     await db.client_presence.update_one(
-        {"business_id": business_id, "user_id": user["id"]},
+        {"_id": f"client:{user['id']}"},
         {"$set": {
             "business_id": business_id,
             "user_id": user["id"],
@@ -383,7 +383,7 @@ async def admin_radio_online(user=Depends(require_roles(*STAFF))):
     clients.sort(key=lambda c: c["business_name"].casefold())
     return {
         "online": len(clients),
-        "users_online_total": len(presences),
+        "users_online_total": sum(client["users_online"] for client in clients),
         "clients": clients,
         "updated_at": now_iso(),
         "offline_after_seconds": 90,
