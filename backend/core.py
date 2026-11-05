@@ -217,7 +217,7 @@ async def read_file(file_doc: dict):
 async def delete_file_if_unreferenced(file_id: str) -> dict:
     """Delete an ad-audio file only when no surviving application record references it.
 
-    Call after removing the archived ad and its own generation/version records.
+    Call after clearing the ad audio reference and removing its own generation/version records.
     Other ads, voice recordings, tracks, covers, business logos, and ad versions
     protect shared files from deletion.
     """
@@ -257,7 +257,7 @@ async def delete_file_if_unreferenced(file_id: str) -> dict:
 
     deleted = await db.files.delete_one({"id": file_id, "path": relative_path})
     if not deleted.deleted_count:
-        return {"deleted": False, "reason": "record_changed"}
+        raise RuntimeError(f"Registro do arquivo {file_id} mudou durante a exclusão")
 
     _cache.pop(file_id, None)
     return {"deleted": True, "reason": "unreferenced"}
