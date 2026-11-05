@@ -480,8 +480,10 @@ def expired_archives_query(cutoff=None):
         "status": "arquivado",
         "$or": [
             {"archive_reason": {"$in": ["validity_expired", "legacy_expired"]}},
-            {"history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[0]}}},
-            {"history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[1]}}},
+            {"archive_reason": {"$exists": False},
+             "history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[0]}}},
+            {"archive_reason": {"$exists": False},
+             "history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[1]}}},
         ],
     }
     if cutoff:
