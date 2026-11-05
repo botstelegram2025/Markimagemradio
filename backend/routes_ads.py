@@ -104,6 +104,11 @@ def hist(status, user, note=""):
     return {"status": status, "by": user.get("email", "sistema"), "note": note, "at": now_iso()}
 
 
+def ensure_ad_not_purging(ad):
+    if ad.get("purge_pending"):
+        raise HTTPException(409, "Este anúncio está em processo de exclusão definitiva.")
+
+
 # ---------------- ads (staff) ----------------
 @router.get("/admin/ads")
 async def list_ads(status: str = "", business_id: str = "", category_id: str = "", user=Depends(staff)):
@@ -146,6 +151,7 @@ async def get_ad(aid: str, user=Depends(staff)):
 
 
 async def apply_patch(ad, upd, user, reason):
+    ensure_ad_not_purging(ad)
     validate_dates(upd.get("start_date", ad.get("start_date")), upd.get("end_date", ad.get("end_date")))
     after = {**ad, **upd}
     if "text" in upd and upd["text"] != ad.get("text"):
@@ -159,6 +165,7 @@ async def apply_patch(ad, upd, user, reason):
         after["status"] = publish_status(after) if after.get("audio_file_id") else "rascunho"
         after["expiry_alerted"] = False
         after.pop("archived_at", None)
+        after["archive_reason"] = "renewed"
         after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
     if after.get("status") in AD_PLAYABLE and ad.get("status") not in AD_PLAYABLE:
         if after.get("status") == "agendado":
@@ -192,6 +199,7 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
     ad = await db.ads.find_one({"id": aid}, P)
     if not ad:
         raise HTTPException(404, "Anúncio não encontrado")
+    ensure_ad_not_purging(ad)
     st = body.status
     if st == "publicar":
         st = publish_status(ad)
@@ -200,10 +208,13 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
     upd = {"status": st, "updated_at": now_iso()}
     unset_fields = {}
     if st == "arquivado":
+        if ad.get("status") != "arquivado":
+            upd["archive_reason"] = "manual"
         if ad.get("status") != "arquivado" or not ad.get("archived_at"):
             upd["archived_at"] = now_iso()
     elif ad.get("status") == "arquivado":
         unset_fields["archived_at"] = ""
+        upd["archive_reason"] = "manual_reactivated"
     if st in AD_PLAYABLE:
         if ad.get("status") not in AD_PLAYABLE:
             if st == "agendado":
@@ -241,6 +252,7 @@ async def generate_audio(aid: str, body: GenIn, user=Depends(staff)):
     ad = await db.ads.find_one({"id": aid}, P)
     if not ad:
         raise HTTPException(404, "Anúncio não encontrado")
+    ensure_ad_not_purging(ad)
     if not ad.get("text", "").strip():
         raise HTTPException(400, "Informe o texto do anúncio")
     s = await get_settings()
@@ -284,6 +296,7 @@ async def upload_ad_audio(aid: str, file: UploadFile = File(...), user=Depends(s
     ad = await db.ads.find_one({"id": aid}, P)
     if not ad:
         raise HTTPException(404, "Anúncio não encontrado")
+    ensure_ad_not_purging(ad)
     data = await file.read()
     dur = mp3_duration(data)
     if not (file.filename or "").lower().endswith(".mp3") or dur <= 0:
@@ -560,6 +573,7 @@ async def approve_preview(aid: str, user=Depends(require_roles(ROLE_CLIENT))):
     ad = await db.ads.find_one({"id": aid, "business_id": biz["id"]}, P)
     if not ad or not ad.get("audio_file_id"):
         raise HTTPException(404, "Prévia não disponível")
+    ensure_ad_not_purging(ad)
     await db.ads.update_one({"id": aid}, {"$set": {"client_approved_at": now_iso()},
                                           "$push": {"history": hist(ad["status"], user, "Prévia aprovada pelo cliente")}})
     await notify("Prévia aprovada pelo cliente", f"{biz['name']} aprovou '{ad['title']}'.", role=STAFF,
