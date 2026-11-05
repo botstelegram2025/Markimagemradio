@@ -408,7 +408,8 @@ async def ad_maintenance():
     today = today_str()
     s = await get_settings()
     out = {"expired": 0, "started": 0, "alerts": 0}
-    async for ad in db.ads.find({"status": {"$in": list(AD_PLAYABLE)}, "end_date": {"$lt": today, "$ne": None}},
+    expiry_statuses = list(AD_PLAYABLE) + ["pausado"]
+    async for ad in db.ads.find({"status": {"$in": expiry_statuses}, "end_date": {"$lt": today, "$ne": None}},
                                 P):
         archived_at = now_iso()
         await db.ads.update_one(
