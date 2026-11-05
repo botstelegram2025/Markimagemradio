@@ -14,6 +14,7 @@ from core import (db, now, now_iso, new_id, today_str, local_now, require_roles,
                   ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage, audit_local_storage,
                   delete_file_if_unreferenced)
 from routes_billing import subscription_maintenance
+from ad_cleanup_policy import AD_RETENTION_DAYS, expired_archives_query
 
 router = APIRouter()
 P = {"_id": 0}
@@ -465,30 +466,6 @@ async def ad_maintenance():
 
     out["cleanup"] = await cleanup_expired_archived_ads()
     return out
-
-
-AD_RETENTION_DAYS = 30
-AUTO_ARCHIVE_NOTES = (
-    "Anúncio arquivado automaticamente: validade encerrada",
-    "Migrado de expirado para arquivado",
-)
-
-
-def expired_archives_query(cutoff=None):
-    """Only automatic expiry archives qualify; manual archives are preserved."""
-    query = {
-        "status": "arquivado",
-        "$or": [
-            {"archive_reason": {"$in": ["validity_expired", "legacy_expired"]}},
-            {"archive_reason": {"$exists": False},
-             "history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[0]}}},
-            {"archive_reason": {"$exists": False},
-             "history": {"$elemMatch": {"note": AUTO_ARCHIVE_NOTES[1]}}},
-        ],
-    }
-    if cutoff:
-        query["archived_at"] = {"$lte": cutoff}
-    return query
 
 
 async def archived_ad_file_ids(ad):
