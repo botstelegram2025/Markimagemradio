@@ -208,7 +208,7 @@ async def change_status(aid: str, body: StatusIn, user=Depends(staff)):
     upd = {"status": st, "updated_at": now_iso()}
     unset_fields = {}
     if st == "arquivado":
-        if ad.get("status") != "arquivado":
+        if ad.get("status") != "arquivado" or not ad.get("archive_reason"):
             upd["archive_reason"] = "manual"
         if ad.get("status") != "arquivado" or not ad.get("archived_at"):
             upd["archived_at"] = now_iso()
