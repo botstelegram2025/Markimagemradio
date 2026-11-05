@@ -214,6 +214,55 @@ async def read_file(file_doc: dict):
     return val
 
 
+async def delete_file_if_unreferenced(file_id: str) -> dict:
+    """Delete an ad-audio file only when no surviving application record references it.
+
+    Call after removing the archived ad and its own generation/version records.
+    Other ads, voice recordings, tracks, covers, business logos, and ad versions
+    protect shared files from deletion.
+    """
+    file_doc = await db.files.find_one({"id": file_id}, {"_id": 0})
+    if not file_doc:
+        return {"deleted": False, "reason": "missing_record"}
+
+    # This routine is deliberately restricted to ad audio. It must never sweep
+    # music, voice recordings, logos, or other application storage.
+    if file_doc.get("kind") != "ad_audio":
+        return {"deleted": False, "reason": "protected_kind"}
+
+    references = {
+        "ads": await db.ads.count_documents({"audio_file_id": file_id}),
+        "generated_audio": await db.generated_audio.count_documents({"file_id": file_id}),
+        "voice_recordings": await db.voice_recordings.count_documents({"file_id": file_id}),
+        "tracks": await db.tracks.count_documents({
+            "$or": [{"file_id": file_id}, {"cover_file_id": file_id}]
+        }),
+        "businesses": await db.businesses.count_documents({"logo_file_id": file_id}),
+        "ad_versions": await db.ad_versions.count_documents({
+            "$or": [
+                {"before.audio_file_id": file_id},
+                {"after.audio_file_id": file_id}
+            ]
+        }),
+    }
+    if any(references.values()):
+        return {"deleted": False, "reason": "shared", "references": references}
+
+    relative_path = file_doc.get("path")
+    if not isinstance(relative_path, str) or not relative_path.strip():
+        raise ValueError(f"Arquivo {file_id} sem caminho válido")
+
+    target = _local_path(relative_path)
+    await asyncio.to_thread(target.unlink, missing_ok=True)
+
+    deleted = await db.files.delete_one({"id": file_id, "path": relative_path})
+    if not deleted.deleted_count:
+        return {"deleted": False, "reason": "record_changed"}
+
+    _cache.pop(file_id, None)
+    return {"deleted": True, "reason": "unreferenced"}
+
+
 async def audit_local_storage(sample_limit: int = 20) -> dict:
     """Read-only audit of Mongo file records against the configured local storage."""
     result = {
