@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 
 from core import (db, now_iso, new_id, today_str, require_roles, get_current_user, client_business, STAFF,
                   AD_STATUSES, AD_PLAYABLE, store_file, read_file, audit, notify, get_settings, log_error,
-                  ROLE_CLIENT)
+                  delete_file_if_unreferenced, ROLE_CLIENT)
 from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_duration, normalize_text
 
 router = APIRouter()
@@ -107,6 +107,8 @@ def hist(status, user, note=""):
 def ensure_ad_not_purging(ad):
     if ad.get("purge_pending"):
         raise HTTPException(409, "Este anúncio está em processo de exclusão definitiva.")
+    if ad.get("delete_pending"):
+        raise HTTPException(409, "Este rascunho está em processo de exclusão.")
 
 
 # ---------------- ads (staff) ----------------
@@ -151,33 +153,63 @@ async def get_ad(aid: str, user=Depends(staff)):
 
 
 async def apply_patch(ad, upd, user, reason):
+    """Persist only edited fields and reject stale writes instead of replacing the full ad."""
     ensure_ad_not_purging(ad)
     validate_dates(upd.get("start_date", ad.get("start_date")), upd.get("end_date", ad.get("end_date")))
+
+    changes = dict(upd)
+    unset_fields = {}
     after = {**ad, **upd}
+
+    if "business_id" in upd:
+        bid = upd.get("business_id") or None
+        plan = await plan_of(bid) if bid else None
+        changes["client_approval_required"] = bool(plan and plan.get("client_preview_approval"))
+        after["client_approval_required"] = changes["client_approval_required"]
+
     if "text" in upd and upd["text"] != ad.get("text"):
-        after.update({"audio_file_id": None, "audio_source": None, "duration": 0, "client_approved_at": None,
-                      "estimated_duration": estimate_duration(upd["text"])})
+        audio_reset = {"audio_file_id": None, "audio_source": None, "duration": 0, "client_approved_at": None,
+                       "estimated_duration": estimate_duration(upd["text"])}
+        changes.update(audio_reset)
+        after.update(audio_reset)
         if ad["status"] in AD_PLAYABLE:
-            after["status"] = "rascunho"
-            after["history"] = ad.get("history", []) + [hist("rascunho", user, "Texto alterado: áudio anterior "
-                                                                               "retirado da veiculação")]
-    if "end_date" in upd and ad["status"] in ("expirado", "arquivado") and upd["end_date"] >= today_str():
-        after["status"] = publish_status(after) if after.get("audio_file_id") else "rascunho"
-        after["expiry_alerted"] = False
-        after.pop("archived_at", None)
-        after["archive_reason"] = "renewed"
-        after["history"] = after.get("history", ad.get("history", [])) + [hist(after["status"], user, "Renovado")]
+            reset_history = ad.get("history", []) + [hist("rascunho", user, "Texto alterado: áudio anterior "
+                                                                            "retirado da veiculação")]
+            changes.update({"status": "rascunho", "history": reset_history})
+            after.update({"status": "rascunho", "history": reset_history})
+
+    if "end_date" in upd and upd.get("end_date") and ad["status"] in ("expirado", "arquivado") and upd["end_date"] >= today_str():
+        renewed_status = publish_status(after) if after.get("audio_file_id") else "rascunho"
+        renewed_history = after.get("history", ad.get("history", [])) + [hist(renewed_status, user, "Renovado")]
+        changes.update({"status": renewed_status, "expiry_alerted": False, "archive_reason": "renewed",
+                        "history": renewed_history})
+        after.update({"status": renewed_status, "expiry_alerted": False, "archive_reason": "renewed",
+                      "history": renewed_history})
+        unset_fields["archived_at"] = ""
+
     if after.get("status") in AD_PLAYABLE and ad.get("status") not in AD_PLAYABLE:
         if after.get("status") == "agendado":
-            # A posição de um anúncio agendado só é definida quando ele começa a veicular.
+            unset_fields["published_at"] = ""
             after.pop("published_at", None)
         else:
-            after["published_at"] = now_iso()
-    after["updated_at"] = now_iso()
-    after.pop("_id", None)
-    await db.ads.replace_one({"id": ad["id"]}, after)
-    await add_version(ad, after, user, reason or "Edição")
-    return after
+            published_at = now_iso()
+            changes["published_at"] = published_at
+            after["published_at"] = published_at
+
+    changes["updated_at"] = now_iso()
+    query = {"id": ad["id"]}
+    if ad.get("updated_at") is not None:
+        query["updated_at"] = ad["updated_at"]
+    update_doc = {"$set": changes}
+    if unset_fields:
+        update_doc["$unset"] = unset_fields
+    result = await db.ads.update_one(query, update_doc)
+    if not result.matched_count:
+        raise HTTPException(409, "O anúncio foi alterado em outra operação. Recarregue e tente novamente.")
+
+    saved = await db.ads.find_one({"id": ad["id"]}, P)
+    await add_version(ad, saved, user, reason or "Edição")
+    return saved
 
 
 @router.patch("/admin/ads/{aid}")
@@ -192,6 +224,85 @@ async def patch_ad(aid: str, body: AdPatch, user=Depends(staff)):
     after = await apply_patch(ad, upd, user, body.reason)
     await audit(user, "ad_update", "ad", aid, {"fields": list(upd)}, business_id=ad.get("business_id"))
     return after
+
+
+@router.post("/admin/ads/{aid}/publish")
+async def publish_ad(aid: str, body: AdPatch, user=Depends(staff)):
+    """Save the editor payload and publish it in one ordered server-side operation."""
+    ad = await db.ads.find_one({"id": aid}, P)
+    if not ad:
+        raise HTTPException(404, "Anúncio não encontrado")
+    upd = {k: v for k, v in body.model_dump(exclude={"reason"}).items() if v is not None}
+    if "business_id" in upd:
+        upd["business_name"] = await biz_name(upd["business_id"] or None)
+        upd["business_id"] = upd["business_id"] or None
+    saved = await apply_patch(ad, upd, user, body.reason or "Dados salvos antes da publicação")
+    await audit(user, "ad_update", "ad", aid, {"fields": list(upd), "publish_flow": True},
+                business_id=saved.get("business_id"))
+    return await change_status(aid, StatusIn(status="publicar"), user)
+
+
+@router.delete("/admin/ads/{aid}")
+async def delete_draft_ad(aid: str, user=Depends(staff)):
+    """Delete only drafts, with a resumable lock and reference-aware audio cleanup."""
+    ad = await db.ads.find_one({"id": aid}, P)
+    if not ad:
+        raise HTTPException(404, "Anúncio não encontrado")
+    if ad.get("status") != "rascunho":
+        raise HTTPException(409, "Somente anúncios salvos como rascunho podem ser excluídos.")
+    if ad.get("purge_pending"):
+        raise HTTPException(409, "Este anúncio já está em processo de exclusão definitiva.")
+
+    if not ad.get("delete_pending"):
+        file_ids = {x for x in [ad.get("audio_file_id")] if x}
+        async for generation in db.generated_audio.find({"ad_id": aid}, P):
+            if generation.get("file_id"):
+                file_ids.add(generation["file_id"])
+        async for version in db.ad_versions.find({"ad_id": aid}, P):
+            for side in ("before", "after"):
+                fid = (version.get(side) or {}).get("audio_file_id")
+                if fid:
+                    file_ids.add(fid)
+
+        lock_query = {"id": aid, "status": "rascunho", "purge_pending": {"$ne": True}}
+        if ad.get("updated_at") is not None:
+            lock_query["updated_at"] = ad["updated_at"]
+        locked = await db.ads.update_one(lock_query, {"$set": {
+            "delete_pending": True, "delete_started_at": now_iso(), "delete_file_ids": sorted(file_ids),
+            "updated_at": now_iso()
+        }})
+        if not locked.matched_count:
+            raise HTTPException(409, "O anúncio mudou de estado. Atualize a lista e tente novamente.")
+        ad = await db.ads.find_one({"id": aid}, P)
+
+    if not ad.get("delete_audit_logged"):
+        await audit(user, "ad_draft_delete", "ad", aid, {
+            "title": ad.get("title"), "business_id": ad.get("business_id"), "created_at": ad.get("created_at"),
+            "history": ad.get("history", [])
+        }, business_id=ad.get("business_id"))
+        await db.ads.update_one({"id": aid, "delete_pending": True},
+                                {"$set": {"delete_audit_logged": True}})
+
+    file_ids = ad.get("delete_file_ids") or []
+    # Remove this draft's own child references before checking whether audio is shared.
+    await db.ads.update_one({"id": aid, "delete_pending": True},
+                            {"$set": {"audio_file_id": None, "audio_source": None}})
+    await db.generated_audio.delete_many({"ad_id": aid})
+    await db.ad_versions.delete_many({"ad_id": aid})
+
+    cleanup = []
+    for file_id in file_ids:
+        try:
+            cleanup.append({"file_id": file_id, **(await delete_file_if_unreferenced(file_id))})
+        except Exception as exc:
+            await log_error("ad_draft_delete", str(exc), {"ad_id": aid, "file_id": file_id},
+                            ad.get("business_id"))
+            raise HTTPException(500, "O rascunho ficou protegido para nova tentativa; houve falha ao limpar um áudio.")
+
+    deleted = await db.ads.delete_one({"id": aid, "status": "rascunho", "delete_pending": True})
+    if not deleted.deleted_count:
+        raise HTTPException(409, "Não foi possível concluir a exclusão do rascunho. Atualize a lista.")
+    return {"ok": True, "deleted_ad_id": aid, "audio_cleanup": cleanup}
 
 
 @router.post("/admin/ads/{aid}/status")

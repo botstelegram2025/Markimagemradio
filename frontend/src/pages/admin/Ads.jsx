@@ -111,14 +111,31 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
   }, [adId, load]);
   if (!adId) return null;
   const set = (k, v) => setAd({ ...ad, [k]: v });
+  const editorPayload = () => ({
+    title: ad.title,
+    business_id: ad.business_id || "",
+    category_id: ad.category_id || "",
+    text: ad.text,
+    start_date: ad.start_date || "",
+    end_date: ad.end_date || "",
+    days: ad.days || [],
+    hour_start: ad.hour_start || "",
+    hour_end: ad.hour_end || "",
+    reason: "Edição no editor",
+  });
   const save = async (silent) => {
-    const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", reason: "Edição no editor" };
-    const { data } = await api.patch(`/admin/ads/${ad.id}`, body);
+    const { data } = await api.patch(`/admin/ads/${ad.id}`, editorPayload());
     setAd(data);
     if (!silent) toast.success("Rascunho salvo");
     onSaved();
     return data;
   };
+  const publish = () => act("pub", async () => {
+    const { data } = await api.post(`/admin/ads/${ad.id}/publish`, editorPayload());
+    setAd(data);
+    toast.success(`Anúncio publicado: ${LABELS[data.status]}`);
+    onSaved();
+  });
   const act = async (name, fn) => {
     setBusy(name);
     try {
@@ -205,7 +222,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <Button variant="secondary" disabled={!!busy} onClick={() => act("save", () => save(false))} data-testid="ad-save-draft-btn"><Save className="w-4 h-4 mr-1" />Salvar rascunho</Button>
                   <Button variant="secondary" disabled={!!busy} onClick={() => act("ap", async () => { await save(true); await status("aguardando_aprovacao"); })} data-testid="ad-submit-approval-btn">Enviar p/ aprovação</Button>
                   <Button variant="secondary" disabled={!!busy || !ad.audio_file_id} onClick={() => status("aprovado")} data-testid="ad-approve-btn"><CheckCircle2 className="w-4 h-4 mr-1" />Aprovar anúncio</Button>
-                  <Button disabled={!!busy || !ad.audio_file_id} onClick={() => act("pub", async () => { await save(true); await status("publicar"); })} data-testid="ad-publish-btn"><Send className="w-4 h-4 mr-1" />Publicar na programação</Button>
+                  <Button disabled={!!busy || !ad.audio_file_id} onClick={publish} data-testid="ad-publish-btn"><Send className="w-4 h-4 mr-1" />Publicar na programação</Button>
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {["pausado", "rejeitado", "arquivado"].map((s) => <Button key={s} size="sm" variant="ghost" onClick={() => status(s)} data-testid={`ad-status-${s}-btn`}>{LABELS[s]}</Button>)}
@@ -257,6 +274,16 @@ export default function Ads() {
       toast.error(errMsg(e));
     }
   };
+  const removeDraft = async (ad) => {
+    if (!window.confirm(`Excluir definitivamente o rascunho "${ad.title}"? Esta ação não pode ser desfeita.`)) return;
+    try {
+      await api.delete(`/admin/ads/${ad.id}`);
+      toast.success("Rascunho excluído");
+      await load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
   const catName = (id) => cats.find((c) => c.id === id)?.name || "—";
   return (
     <div>
@@ -270,11 +297,17 @@ export default function Ads() {
           <NativeSelect testid="ads-category-filter" value={f.category_id} onChange={(v) => setF({ ...f, category_id: v })}><option value="">Todas as categorias</option>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect>
         </div>
         {!rows ? <Loading /> : rows.length === 0 ? <Empty>Nenhum anúncio.</Empty> : (
-          <Table cols={["Título", "Cliente", "Categoria", "Período", "Execuções", "Status"]} testid="ads-table">
+          <Table cols={["Título", "Cliente", "Categoria", "Período", "Execuções", "Status", "Ações"]} testid="ads-table">
             {rows.map((a) => (
               <tr key={a.id} className="hover:bg-secondary/40 cursor-pointer" onClick={() => setEdit(a.id)} data-testid={`ad-row-${a.id}`}>
                 <Td className="font-semibold">{a.title}{a.audio_provisional && <span className="ml-2 text-[10px] text-amber-300">PROVISÓRIA</span>}</Td><Td className="text-slate-400">{a.business_name}</Td><Td>{catName(a.category_id)}</Td>
                 <Td className="whitespace-nowrap">{fmtDate(a.start_date)} – {fmtDate(a.end_date)}</Td><Td>{a.play_count || 0}</Td><Td><StatusBadge status={a.status} /></Td>
+                <Td className="text-right">
+                  {a.status === "rascunho" && <Button type="button" size="icon" variant="ghost" title="Excluir rascunho"
+                    data-testid={`delete-draft-${a.id}`} onClick={(e) => { e.stopPropagation(); removeDraft(a); }}>
+                    <Trash2 className="w-4 h-4 text-red-400" />
+                  </Button>}
+                </Td>
               </tr>
             ))}
           </Table>
