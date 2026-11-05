@@ -11,8 +11,10 @@ from pydantic import BaseModel, EmailStr, Field
 
 from core import (db, now, now_iso, new_id, today_str, local_now, require_roles, get_current_user, client_business,
                   get_settings, save_settings, audit, notify, store_file, hash_password, ROLE_SUPER, ROLE_OPER,
-                  ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage, audit_local_storage)
+                  ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage, audit_local_storage,
+                  delete_file_if_unreferenced)
 from routes_billing import subscription_maintenance
+from ad_cleanup_policy import AD_RETENTION_DAYS, expired_archives_query
 
 router = APIRouter()
 P = {"_id": 0}
@@ -406,12 +408,14 @@ async def ad_maintenance():
     today = today_str()
     s = await get_settings()
     out = {"expired": 0, "started": 0, "alerts": 0}
-    async for ad in db.ads.find({"status": {"$in": list(AD_PLAYABLE)}, "end_date": {"$lt": today, "$ne": None}},
+    expiry_statuses = list(AD_PLAYABLE) + ["pausado"]
+    async for ad in db.ads.find({"status": {"$in": expiry_statuses}, "end_date": {"$lt": today, "$ne": None}},
                                 P):
         archived_at = now_iso()
         await db.ads.update_one(
-            {"id": ad["id"], "status": {"$in": list(AD_PLAYABLE)}},
-            {"$set": {"status": "arquivado", "archived_at": archived_at, "updated_at": archived_at},
+            {"id": ad["id"], "status": {"$in": expiry_statuses}},
+            {"$set": {"status": "arquivado", "archive_reason": "validity_expired", "archived_at": archived_at,
+                      "updated_at": archived_at},
              "$push": {"history": {"status": "arquivado", "by": "sistema",
                                    "note": "Anúncio arquivado automaticamente: validade encerrada",
                                    "at": archived_at}}}
@@ -426,7 +430,8 @@ async def ad_maintenance():
         archived_at = now_iso()
         await db.ads.update_one(
             {"id": ad["id"], "status": "expirado"},
-            {"$set": {"status": "arquivado", "archived_at": archived_at, "updated_at": archived_at},
+            {"$set": {"status": "arquivado", "archive_reason": "legacy_expired", "archived_at": archived_at,
+                      "updated_at": archived_at},
              "$push": {"history": {"status": "arquivado", "by": "sistema",
                                    "note": "Migrado de expirado para arquivado",
                                    "at": archived_at}}}
@@ -459,14 +464,34 @@ async def ad_maintenance():
                          business_id=ad["business_id"], link="/cliente/anuncios", kind="warning")
         await db.ads.update_one({"id": ad["id"]}, {"$set": {"expiry_alerted": True}})
         out["alerts"] += 1
+
+    out["cleanup"] = await cleanup_expired_archived_ads()
     return out
 
 
+async def archived_ad_file_ids(ad):
+    """Collect current and historical generated audio references for one ad."""
+    file_ids = set(ad.get("purge_file_ids") or [])
+    if ad.get("audio_file_id"):
+        file_ids.add(ad["audio_file_id"])
+
+    async for generation in db.generated_audio.find({"ad_id": ad["id"]}, {"file_id": 1, "_id": 0}):
+        if generation.get("file_id"):
+            file_ids.add(generation["file_id"])
+
+    async for version in db.ad_versions.find({"ad_id": ad["id"]}, {"before": 1, "after": 1, "_id": 0}):
+        for side in ("before", "after"):
+            fid = (version.get(side) or {}).get("audio_file_id")
+            if fid:
+                file_ids.add(fid)
+    return sorted(file_ids)
+
+
 async def preview_archived_ads_cleanup():
-    cutoff = (now() - timedelta(days=30)).isoformat()
+    cutoff = (now() - timedelta(days=AD_RETENTION_DAYS)).isoformat()
     result = {
         "dry_run": True,
-        "retention_days": 30,
+        "retention_days": AD_RETENTION_DAYS,
         "cutoff": cutoff,
         "eligible_ads": 0,
         "candidate_files": 0,
@@ -476,42 +501,20 @@ async def preview_archived_ads_cleanup():
         "ads": []
     }
 
-    async for ad in db.ads.find(
-        {"status": "arquivado", "archived_at": {"$lte": cutoff}}, P
-    ):
+    ads = await db.ads.find(expired_archives_query(cutoff), P).sort("archived_at", 1).to_list(200)
+    for ad in ads:
         aid = ad["id"]
-        result["eligible_ads"] += 1
-
-        file_ids = set()
-        if ad.get("audio_file_id"):
-            file_ids.add(ad["audio_file_id"])
-
-        generations = await db.generated_audio.find(
-            {"ad_id": aid}, P
-        ).to_list(500)
-        for generation in generations:
-            if generation.get("file_id"):
-                file_ids.add(generation["file_id"])
-
-        versions = await db.ad_versions.find(
-            {"ad_id": aid}, P
-        ).to_list(500)
-        for version in versions:
-            for side in ("before", "after"):
-                fid = (version.get(side) or {}).get("audio_file_id")
-                if fid:
-                    file_ids.add(fid)
-
+        file_ids = await archived_ad_file_ids(ad)
         ad_report = {
             "ad_id": aid,
             "title": ad.get("title", ""),
             "archived_at": ad.get("archived_at"),
             "files": []
         }
+        result["eligible_ads"] += 1
 
-        for fid in sorted(file_ids):
+        for fid in file_ids:
             result["candidate_files"] += 1
-
             file_doc = await db.files.find_one({"id": fid}, P)
             if not file_doc:
                 result["missing_file_records"] += 1
@@ -524,21 +527,15 @@ async def preview_archived_ads_cleanup():
                 continue
 
             refs = {
-                "other_ads": await db.ads.count_documents({
-                    "audio_file_id": fid, "id": {"$ne": aid}
-                }),
-                "other_generations": await db.generated_audio.count_documents({
-                    "file_id": fid, "ad_id": {"$ne": aid}
-                }),
-                "voice_recordings": await db.voice_recordings.count_documents({
-                    "file_id": fid
-                }),
+                "other_ads": await db.ads.count_documents({"audio_file_id": fid, "id": {"$ne": aid}}),
+                "other_generations": await db.generated_audio.count_documents(
+                    {"file_id": fid, "ad_id": {"$ne": aid}}
+                ),
+                "voice_recordings": await db.voice_recordings.count_documents({"file_id": fid}),
                 "tracks": await db.tracks.count_documents({
                     "$or": [{"file_id": fid}, {"cover_file_id": fid}]
                 }),
-                "business_logos": await db.businesses.count_documents({
-                    "logo_file_id": fid
-                }),
+                "business_logos": await db.businesses.count_documents({"logo_file_id": fid}),
                 "other_ad_versions": await db.ad_versions.count_documents({
                     "ad_id": {"$ne": aid},
                     "$or": [
@@ -547,8 +544,7 @@ async def preview_archived_ads_cleanup():
                     ]
                 })
             }
-
-            shared = any(refs.values())
+            shared = any(refs.values()) or file_doc.get("kind") != "ad_audio"
             if shared:
                 result["shared_files"] += 1
             else:
@@ -557,12 +553,110 @@ async def preview_archived_ads_cleanup():
             ad_report["files"].append({
                 "file_id": fid,
                 "file_record_exists": True,
-                "is_deleted": file_doc.get("is_deleted", False),
+                "kind": file_doc.get("kind"),
                 "safe_to_remove_after_reference_cleanup": not shared,
                 "references": refs
             })
-
         result["ads"].append(ad_report)
+    return result
+
+
+async def cleanup_expired_archived_ads(limit=20):
+    """Permanently remove auto-expired ads after 30 days, in small retryable batches."""
+    cutoff = (now() - timedelta(days=AD_RETENTION_DAYS)).isoformat()
+    eligible = await db.ads.find(expired_archives_query(cutoff), P).sort("archived_at", 1).to_list(limit)
+
+    result = {
+        "retention_days": AD_RETENTION_DAYS,
+        "eligible": len(eligible),
+        "deleted_ads": 0,
+        "deleted_files": 0,
+        "shared_files_preserved": 0,
+        "missing_files": 0,
+        "retry_ads": 0,
+    }
+
+    for candidate in eligible:
+        aid = candidate["id"]
+        try:
+            # Prevent an archived ad from being renewed while its purge is in progress.
+            await db.ads.update_one(
+                {"id": aid, **expired_archives_query(cutoff)},
+                {"$set": {"purge_pending": True, "purge_started_at": now_iso()}}
+            )
+            ad = await db.ads.find_one({"id": aid, "status": "arquivado", "purge_pending": True}, P)
+            if not ad:
+                continue
+
+            file_ids = await archived_ad_file_ids(ad)
+
+            # Persist IDs before deleting related records so errors can be retried later.
+            await db.ads.update_one(
+                {"id": aid, "purge_pending": True},
+                {"$set": {
+                    "purge_file_ids": file_ids,
+                    "audio_file_id": None,
+                    "audio_source": None,
+                }}
+            )
+
+            # Preserve TTS usage, audit logs and playback_history for reporting.
+            await db.generated_audio.delete_many({"ad_id": aid})
+            await db.ad_versions.delete_many({"ad_id": aid})
+
+            file_errors = []
+            for fid in file_ids:
+                try:
+                    outcome = await delete_file_if_unreferenced(fid)
+                    if outcome.get("deleted"):
+                        result["deleted_files"] += 1
+                    elif outcome.get("reason") == "shared":
+                        result["shared_files_preserved"] += 1
+                    elif outcome.get("reason") == "missing_record":
+                        result["missing_files"] += 1
+                except Exception as exc:
+                    file_errors.append({"file_id": fid, "error": str(exc)[:500]})
+
+            if file_errors:
+                await db.ads.update_one(
+                    {"id": aid, "purge_pending": True},
+                    {"$set": {"purge_last_error": file_errors, "purge_last_attempt_at": now_iso()}}
+                )
+                result["retry_ads"] += 1
+                continue
+
+            audit_doc = {
+                "id": new_id(),
+                "user_id": None,
+                "user_email": "sistema",
+                "action": "ad_purge",
+                "entity": "ad",
+                "entity_id": aid,
+                "details": {
+                    "title": ad.get("title", ""),
+                    "business_id": ad.get("business_id"),
+                    "archived_at": ad.get("archived_at"),
+                    "history": ad.get("history", []),
+                    "play_count": ad.get("play_count", 0),
+                },
+                "business_id": ad.get("business_id"),
+                "created_at": now_iso(),
+            }
+            await db.audit_logs.update_one(
+                {"action": "ad_purge", "entity_id": aid},
+                {"$setOnInsert": audit_doc},
+                upsert=True
+            )
+
+            deleted = await db.ads.delete_one({"id": aid, "purge_pending": True})
+            if deleted.deleted_count:
+                result["deleted_ads"] += 1
+        except Exception as exc:
+            await db.ads.update_one(
+                {"id": aid, "purge_pending": True},
+                {"$set": {"purge_last_error": str(exc)[:1000], "purge_last_attempt_at": now_iso()}}
+            )
+            result["retry_ads"] += 1
 
     return result
 

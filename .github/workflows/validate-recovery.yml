@@ -22,9 +22,11 @@ jobs:
           python-version: "3.11"
       - name: Compile backend Python files
         run: python -m compileall -q backend
-      - name: Test randomized music selection
+      - name: Test pure backend policies
         working-directory: backend
-        run: python -m unittest discover -s tests -p "test_music_selection.py" -v
+        run: |
+          python -m unittest discover -s tests -p "test_music_selection.py" -v
+          python -m unittest discover -s tests -p "test_ad_cleanup_policy.py" -v
 
   frontend-build:
     name: Frontend production build
