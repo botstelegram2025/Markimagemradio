@@ -1,6 +1,6 @@
 """Pure retention policy for automatically expired radio ads."""
 
-RETENTION_DAYS = 30
+AD_RETENTION_DAYS = 30
 AUTO_ARCHIVE_NOTES = (
     "Anúncio arquivado automaticamente: validade encerrada",
     "Migrado de expirado para arquivado",
