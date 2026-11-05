@@ -413,7 +413,7 @@ async def ad_maintenance():
                                 P):
         archived_at = now_iso()
         await db.ads.update_one(
-            {"id": ad["id"], "status": {"$in": list(AD_PLAYABLE)}},
+            {"id": ad["id"], "status": {"$in": expiry_statuses}},
             {"$set": {"status": "arquivado", "archive_reason": "validity_expired", "archived_at": archived_at,
                       "updated_at": archived_at},
              "$push": {"history": {"status": "arquivado", "by": "sistema",
