@@ -11,6 +11,7 @@ from core import (db, now_iso, new_id, today_str, require_roles, get_current_use
                   AD_STATUSES, AD_PLAYABLE, store_file, read_file, audit, notify, get_settings, log_error,
                   delete_file_if_unreferenced, ROLE_CLIENT)
 from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_duration, normalize_text
+from video_audio import extract_mp3_from_video, FFmpegUnavailableError, MAX_VIDEO_BYTES
 
 router = APIRouter()
 staff = require_roles(*STAFF)
@@ -138,6 +139,99 @@ async def create_ad(body: AdIn, user=Depends(staff)):
         ad["client_approval_required"] = bool(plan and plan.get("client_preview_approval"))
     await db.ads.insert_one(dict(ad))
     await audit(user, "ad_create", "ad", ad["id"], business_id=body.business_id)
+    ad.pop("_id", None)
+    return ad
+
+
+@router.post("/admin/ads/extract-video")
+async def create_ad_from_video(
+    business_id: str = Form(...),
+    file: UploadFile = File(...),
+    title: str = Form(""),
+    user=Depends(staff),
+):
+    """Extract a video's audio and create a client-owned draft ad."""
+    business_id = business_id.strip()
+    if not business_id:
+        raise HTTPException(400, "Selecione o cliente que receberá o áudio.")
+
+    business_name = await biz_name(business_id)
+    filename = file.filename or "anuncio.mp4"
+    data = await file.read(MAX_VIDEO_BYTES + 1)
+    if len(data) > MAX_VIDEO_BYTES:
+        raise HTTPException(413, "O vídeo ultrapassa o limite de 200 MB.")
+
+    try:
+        import asyncio
+        audio_data = await asyncio.to_thread(extract_mp3_from_video, data, filename)
+    except FFmpegUnavailableError as exc:
+        raise HTTPException(503, str(exc))
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    finally:
+        await file.close()
+
+    duration = mp3_duration(audio_data)
+    if duration <= 0:
+        raise HTTPException(400, "O arquivo convertido não é um MP3 válido.")
+
+    original_name = os.path.splitext(os.path.basename(filename))[0].strip()
+    ad_title = " ".join((title or original_name or "Anúncio").split())[:160]
+    if len(ad_title) < 2:
+        ad_title = f"Anúncio {ad_title}".strip()
+
+    stored = await store_file(
+        "ad_audio", audio_data, "audio/mpeg", "mp3",
+        f"{ad_title}.mp3", business_id, user["id"],
+    )
+    plan = await plan_of(business_id)
+    ad = {
+        "id": new_id(),
+        "title": ad_title,
+        "business_id": business_id,
+        "business_name": business_name,
+        "category_id": None,
+        "text": "",
+        "start_date": None,
+        "end_date": None,
+        "days": [],
+        "hour_start": None,
+        "hour_end": None,
+        "voice": None,
+        "style": None,
+        "status": "rascunho",
+        "audio_file_id": stored["id"],
+        "audio_source": "video_extract",
+        "duration": duration,
+        "estimated_duration": duration,
+        "audio_provisional": False,
+        "approved_by": None,
+        "approved_at": None,
+        "client_approval_required": bool(plan and plan.get("client_preview_approval")),
+        "client_approved_at": None,
+        "auto_publish": False,
+        "play_count": 0,
+        "request_id": None,
+        "expiry_alerted": False,
+        "created_by": user["email"],
+        "created_at": now_iso(),
+        "updated_at": now_iso(),
+        "history": [hist("rascunho", user, f"Áudio extraído do vídeo {os.path.basename(filename)}")],
+    }
+    try:
+        await db.ads.insert_one(dict(ad))
+    except Exception:
+        try:
+            await delete_file_if_unreferenced(stored["id"])
+        except Exception:
+            pass
+        raise
+
+    await audit(
+        user, "ad_video_audio_extract", "ad", ad["id"],
+        {"business_id": business_id, "source_filename": os.path.basename(filename), "duration": duration},
+        business_id=business_id,
+    )
     ad.pop("_id", None)
     return ad
 

@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback, useRef } from "react";
 import { toast } from "sonner";
-import { Plus, Sparkles, Wand2, Save, CheckCircle2, Send, Upload, Loader2, Trash2 } from "lucide-react";
+import { Plus, Sparkles, Wand2, Save, CheckCircle2, Send, Upload, Loader2, Trash2, FileVideo } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
@@ -215,7 +215,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                 <Panel title="Prévia">
                   {ad.audio_file_id ? <>
                     <audio ref={audioRef} controls src={fileUrl(ad.audio_file_id)} className="w-full" data-testid="ad-audio-preview" />
-                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "upload" ? "Enviado" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
+                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "video_extract" ? "Extraído de vídeo" : ad.audio_source === "upload" ? "Enviado" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
                   </> : <p className="text-sm text-slate-500">Nenhum áudio. Gere ou envie um MP3.</p>}
                 </Panel>
                 <div className="flex flex-wrap gap-2">
@@ -251,6 +251,11 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
 
 export default function Ads() {
   const [rows, setRows] = useState(null);
+  const [videoOpen, setVideoOpen] = useState(false);
+  const [videoClientId, setVideoClientId] = useState("");
+  const [videoTitle, setVideoTitle] = useState("");
+  const [videoFile, setVideoFile] = useState(null);
+  const [videoBusy, setVideoBusy] = useState(false);
   const [f, setF] = useState({ status: "", business_id: "", category_id: "" });
   const [clients, setClients] = useState([]);
   const [cats, setCats] = useState([]);
@@ -284,12 +289,86 @@ export default function Ads() {
       toast.error(errMsg(e));
     }
   };
+  const extractVideo = async (e) => {
+    e.preventDefault();
+    if (!videoClientId) {
+      toast.error("Selecione o cliente que receberá o anúncio.");
+      return;
+    }
+    if (!videoFile) {
+      toast.error("Selecione um vídeo para extrair o áudio.");
+      return;
+    }
+    const fd = new FormData();
+    fd.append("business_id", videoClientId);
+    fd.append("title", videoTitle.trim());
+    fd.append("file", videoFile);
+    setVideoBusy(true);
+    try {
+      const { data } = await api.post("/admin/ads/extract-video", fd);
+      toast.success("Áudio extraído e adicionado ao pool do cliente como rascunho.");
+      setVideoOpen(false);
+      setVideoClientId("");
+      setVideoTitle("");
+      setVideoFile(null);
+      await load();
+      setEdit(data.id);
+    } catch (e2) {
+      toast.error(errMsg(e2));
+    } finally {
+      setVideoBusy(false);
+    }
+  };
   const catName = (id) => cats.find((c) => c.id === id)?.name || "—";
   return (
     <div>
       <PageHeader title="Anúncios" subtitle="Crie, gere a locução, aprove e publique. A validade é controlada automaticamente.">
+        <Button type="button" variant="secondary" className="rounded-full" onClick={() => setVideoOpen(true)} data-testid="extract-video-audio-btn">
+          <FileVideo className="w-4 h-4 mr-1" />Extrair áudio de vídeo
+        </Button>
         <Button data-testid="new-ad-btn" className="rounded-full" onClick={create}><Plus className="w-4 h-4 mr-1" />Novo anúncio</Button>
       </PageHeader>
+      <Dialog open={videoOpen} onOpenChange={(open) => {
+        if (!videoBusy) {
+          setVideoOpen(open);
+          if (!open) { setVideoFile(null); setVideoTitle(""); setVideoClientId(""); }
+        }
+      }}>
+        <DialogContent className="bg-card max-w-xl" data-testid="extract-video-audio-dialog">
+          <DialogHeader><DialogTitle>Extrair áudio de vídeo</DialogTitle></DialogHeader>
+          <form onSubmit={extractVideo} className="space-y-4">
+            <Field label="Cliente que receberá o anúncio">
+              <NativeSelect testid="extract-video-client-select" value={videoClientId} onChange={setVideoClientId}>
+                <option value="">Selecione um cliente</option>
+                {clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </NativeSelect>
+            </Field>
+            <Field label="Título do anúncio (opcional)" hint="Quando vazio, o nome do arquivo será utilizado.">
+              <Input data-testid="extract-video-title-input" value={videoTitle} onChange={(e) => setVideoTitle(e.target.value)} maxLength={160} placeholder="Ex.: Promoção de fim de semana" />
+            </Field>
+            <Field label="Vídeo" hint="MP4, MOV, M4V, AVI, MKV, WEBM, MPEG, MPG, 3GP ou WMV. Máximo de 200 MB e 10 minutos.">
+              <Input
+                data-testid="extract-video-file-input"
+                type="file"
+                accept="video/mp4,video/quicktime,video/x-msvideo,video/x-matroska,video/webm,video/*,.mp4,.mov,.m4v,.avi,.mkv,.webm,.mpeg,.mpg,.3gp,.wmv"
+                onChange={(e) => setVideoFile(e.target.files?.[0] || null)}
+                required
+              />
+              {videoFile && <p className="text-xs text-slate-400 mt-1">{videoFile.name} • {(videoFile.size / (1024 * 1024)).toFixed(1)} MB</p>}
+            </Field>
+            <div className="rounded-lg border border-border bg-secondary/40 p-3 text-xs text-slate-400">
+              O sistema extrairá somente o áudio e salvará em MP3. O vídeo temporário será descartado. O anúncio será criado como rascunho no pool do cliente e não entrará no ar automaticamente.
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="ghost" disabled={videoBusy} onClick={() => setVideoOpen(false)}>Cancelar</Button>
+              <Button type="submit" disabled={videoBusy || !videoClientId || !videoFile} data-testid="extract-video-submit-btn">
+                {videoBusy ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <FileVideo className="w-4 h-4 mr-1" />}
+                {videoBusy ? "Extraindo áudio..." : "Extrair e adicionar ao pool"}
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
       <Panel>
         <div className="grid sm:grid-cols-3 gap-3 mb-4">
           <NativeSelect testid="ads-status-filter" value={f.status} onChange={(v) => setF({ ...f, status: v })}><option value="">Todos os status</option>{AD_STATUSES.map((s) => <option key={s} value={s}>{LABELS[s]}</option>)}</NativeSelect>
