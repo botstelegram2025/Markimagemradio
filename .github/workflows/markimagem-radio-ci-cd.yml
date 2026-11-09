@@ -1,0 +1,147 @@
+name: MarkImagem Rádio - CI e publicação controlada
+
+on:
+  pull_request:
+    branches:
+      - main
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      authorize_production:
+        description: "Autorizo publicar esta versão na rádio em produção"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: markimagem-radio-ci-cd
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Testes e build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar código
+        uses: actions/checkout@v4
+
+      - name: Validar scripts de administração
+        run: |
+          bash -n scripts/bootstrap-github-deploy.sh
+          bash -n scripts/deploy-production-audio.sh
+
+      - name: Preparar Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Verificar sintaxe do backend
+        run: python -m compileall -q backend
+
+      - name: Testar políticas do backend
+        working-directory: backend
+        run: |
+          python -m unittest discover -s tests -p "test_music_selection.py" -v
+          python -m unittest discover -s tests -p "test_ad_cleanup_policy.py" -v
+          python -m unittest discover -s tests -p "test_video_audio.py" -v
+          python -m unittest discover -s tests -p "test_background_music_policy.py" -v
+
+      - name: Preparar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Ativar Yarn Classic
+        run: corepack prepare yarn@1.22.22 --activate
+
+      - name: Instalar dependências travadas
+        working-directory: frontend
+        run: yarn install --frozen-lockfile --non-interactive
+
+      - name: Testar temporização do fundo e crossfade
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: yarn test --watchAll=false --runInBand --runTestsByPath src/context/audioTransition.test.js
+
+      - name: Compilar frontend de produção
+        working-directory: frontend
+        env:
+          CI: "true"
+        run: yarn build
+
+  deploy:
+    name: Publicar na rádio (requer autorização explícita)
+    needs:
+      - validate
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      inputs.authorize_production == true &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar versão aprovada da main
+        uses: actions/checkout@v4
+
+      - name: Validar segredos de publicação
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          SSH_USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+          SSH_PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          test -n "$SSH_HOST" || { echo "Secret MARKIMAGEM_RADIO_HOST ausente"; exit 1; }
+          test -n "$SSH_USER" || { echo "Secret MARKIMAGEM_RADIO_USER ausente"; exit 1; }
+          test -n "$SSH_PRIVATE_KEY" || { echo "Secret MARKIMAGEM_RADIO_SSH_PRIVATE_KEY ausente"; exit 1; }
+          test -n "$SSH_KNOWN_HOSTS" || { echo "Secret MARKIMAGEM_RADIO_KNOWN_HOSTS ausente"; exit 1; }
+          echo "Credenciais necessárias configuradas."
+
+      - name: Preparar conexão SSH segura
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+
+      - name: Fixar chave pública do servidor
+        shell: bash
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Enviar somente os arquivos autorizados
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          SSH_USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          SSH_PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${SSH_PORT:-22}"
+          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "install -d -m 700 '$REMOTE_DIR'"
+          scp -P "$PORT" \
+            frontend/src/context/RadioContext.jsx \
+            frontend/src/context/audioTransition.js \
+            "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+
+      - name: Executar publicação com backup e rollback
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          SSH_USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          SSH_PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${SSH_PORT:-22}"
+          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" \
+            "sudo -n /usr/local/sbin/markimagemradio-deploy '$REMOTE_DIR' '$GITHUB_SHA'"
