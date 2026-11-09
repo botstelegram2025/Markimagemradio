@@ -41,7 +41,6 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   const backgroundTrackRef = useRef(null);
   const backgroundAdRef = useRef(null);
   const tailTransitionRef = useRef(null);
-  const pendingTailTransitionRef = useRef(false);
   const itemRef = useRef(null);
   const mainItemRef = useRef(null);
   const overlayActiveRef = useRef(false);
@@ -49,6 +48,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   const mainEndedRef = useRef(false);
   const pendingNextRef = useRef(null);
   const fadeTimerRef = useRef(null);
+  const backgroundFadeTimerRef = useRef(null);
+  const loadNextRef = useRef(null);
   const [item, setItem] = useState(null);
   const [playing, setPlaying] = useState(false);
   const [conn, setConn] = useState("idle"); // idle | connecting | live | buffering | reconnecting | error
@@ -86,6 +87,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     return () => {
       if (fadeTimerRef.current) clearInterval(fadeTimerRef.current);
       fadeTimerRef.current = null;
+      if (backgroundFadeTimerRef.current) clearInterval(backgroundFadeTimerRef.current);
+      backgroundFadeTimerRef.current = null;
       a.pause();
       a.src = "";
       overlay.pause();
@@ -108,10 +111,18 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
           : volume;
     }
     if (overlayAudio.current) overlayAudio.current.volume = adVolume;
-    if (tailTransitionRef.current) {
-      tailTransitionRef.current.targetMainVolume = volume;
-    } else if (backgroundAudio.current && !backgroundAudio.current.paused) {
-      backgroundAudio.current.volume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+    if (backgroundAudio.current && !backgroundAudio.current.paused) {
+      const targetBedVolume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+      const transition = tailTransitionRef.current;
+      if (transition) {
+        const elapsed = transition.elapsedMs + (transition.startedAt ? Date.now() - transition.startedAt : 0);
+        if (elapsed < 6000) {
+          transition.startVolume = targetBedVolume;
+          backgroundAudio.current.volume = targetBedVolume;
+        }
+      } else {
+        backgroundAudio.current.volume = targetBedVolume;
+      }
     }
     localStorage.setItem("mk_vol", String(volume));
     localStorage.setItem("mk_ad_vol", String(adVolume));
@@ -155,18 +166,22 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     const bed = backgroundAudio.current;
     if (!bed || !track?.media_url) return false;
     try {
-      if (backgroundTrackRef.current !== track.id) {
+      const isNewTrack = backgroundTrackRef.current !== track.id;
+      const needsFadeIn = isNewTrack || bed.paused;
+      if (isNewTrack) {
         bed.pause();
         bed.src = mediaUrl(track.media_url);
         backgroundTrackRef.current = track.id;
         bed.currentTime = 0;
       }
-      bed.volume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+      const targetVolume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+      if (needsFadeIn) bed.volume = 0;
       await bed.play();
       if (!wantPlay.current) {
         bed.pause();
         return false;
       }
+      if (needsFadeIn) await fadeAudioTo(bed, targetVolume, 300, backgroundFadeTimerRef);
       return true;
     } catch (e) {
       report("error", "background music: " + (e?.message || "falha ao iniciar trilha"));
@@ -175,54 +190,53 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     }
   }, [volume, adVolume, report]);
 
+  // Mantém a trilha por seis segundos após a locução e faz fade-out em 300 ms.
+  // A próxima faixa só é carregada quando o fundo já foi encerrado.
   const runTailTransition = useCallback(() => {
     const transition = tailTransitionRef.current;
     if (!transition || transition.timer) return;
+
     transition.startedAt = Date.now();
     transition.timer = setInterval(() => {
       const elapsed = transition.elapsedMs + Date.now() - transition.startedAt;
-      const p = Math.min(1, elapsed / 6000);
+      if (elapsed < 6000) return;
 
-      // A música seguinte sobe durante seis segundos. O fundo ganha presença
-      // após a locução e desaparece no trecho final da transição.
-      transition.main.volume = Math.min(1, transition.targetMainVolume * Math.min(1, p / 0.8));
-      const peak = transition.peakBedVolume;
-      if (p <= 0.75) {
-        transition.bed.volume = transition.startBedVolume +
-          (peak - transition.startBedVolume) * (p / 0.75);
-      } else {
-        transition.bed.volume = peak * (1 - (p - 0.75) / 0.25);
-      }
+      const fadeProgress = Math.min(1, (elapsed - 6000) / 300);
+      transition.bed.volume = Math.max(0, transition.startVolume * (1 - fadeProgress));
 
-      if (p >= 1) {
+      if (fadeProgress >= 1) {
         clearInterval(transition.timer);
+        transition.timer = null;
         transition.bed.volume = 0;
         transition.bed.pause();
         transition.bed.removeAttribute("src");
         transition.bed.load();
         backgroundTrackRef.current = null;
-        tailTransitionRef.current = null;
+        if (tailTransitionRef.current === transition) {
+          tailTransitionRef.current = null;
+        }
+        if (wantPlay.current) loadNextRef.current?.();
       }
     }, 40);
   }, []);
 
-  const beginTailTransition = useCallback((main, bed) => {
-    if (!main || !bed || bed.paused || !bed.src) return false;
-    if (tailTransitionRef.current?.timer) clearInterval(tailTransitionRef.current.timer);
-    const startBedVolume = bed.volume;
+  const beginTailTransition = useCallback((bed) => {
+    if (!bed || bed.paused || !bed.src) return false;
+    if (tailTransitionRef.current?.timer) {
+      clearInterval(tailTransitionRef.current.timer);
+    }
     tailTransitionRef.current = {
-      main,
       bed,
       elapsedMs: 0,
       startedAt: 0,
       timer: null,
-      targetMainVolume: volume,
-      startBedVolume,
-      peakBedVolume: Math.max(startBedVolume, Math.min(0.28, volume * 0.28)),
+      startVolume: bed.volume,
     };
+    setConn("live");
+    setPlaying(true);
     runTailTransition();
     return true;
-  }, [runTailTransition, volume]);
+  }, [runTailTransition]);
 
   const pauseTailTransition = () => {
     const transition = tailTransitionRef.current;
@@ -233,11 +247,9 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     transition.startedAt = 0;
   };
 
-  const loadNext = useCallback(async (options = {}) => {
-    if (options.tailTransition) pendingTailTransitionRef.current = true;
+  const loadNext = useCallback(async () => {
     const a = audio.current;
-    const previousType = itemRef.current?.type;
-    if (!a || !wantPlay.current) return;
+    if (!a || !wantPlay.current || tailTransitionRef.current) return;
     setConn((c) => (c === "live" ? "buffering" : c === "reconnecting" ? c : "connecting"));
     setPlaying(false);
     let data = null;
@@ -265,33 +277,25 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
 
       if (overlayAudio.current) overlayAudio.current.pause();
       const bed = backgroundAudio.current;
-      if (data.type === "ad" && tailTransitionRef.current) {
-        if (tailTransitionRef.current.timer) clearInterval(tailTransitionRef.current.timer);
-        tailTransitionRef.current = null;
-        if (bed) {
-          bed.pause();
-          bed.removeAttribute("src");
-          bed.load();
-          backgroundTrackRef.current = null;
-        }
+      if (bed && !bed.paused && bed.src) {
+        await fadeAudioTo(bed, 0, 300, backgroundFadeTimerRef);
+        bed.pause();
+        bed.removeAttribute("src");
+        bed.load();
+        backgroundTrackRef.current = null;
       }
-      const shouldCrossfade = Boolean(
-        data.type === "music" && bed && !bed.paused && bed.src &&
-        (options.tailTransition || pendingTailTransitionRef.current || previousType === "ad")
-      );
-      a.volume = data.type === "ad" ? adVolume : shouldCrossfade ? 0 : volume;
+      a.volume = data.type === "ad" ? adVolume : 0;
       setItem(data);
       setError("");
       a.src = mediaUrl(data.media_url);
       await a.play();
-      if (shouldCrossfade) {
-        pendingTailTransitionRef.current = false;
-        beginTailTransition(a, bed);
-      } else if (data.type === "ad" && !enableAdOverlap && data.background_music) {
+      if (data.type === "music") {
+        await fadeAudioTo(a, volume, 300, fadeTimerRef);
+      }
+      if (data.type === "ad" && !enableAdOverlap && data.background_music) {
         backgroundAdRef.current = data;
         await startBackground(data.background_music);
       } else if (data.type === "music") {
-        pendingTailTransitionRef.current = false;
         backgroundAdRef.current = null;
       }
       retries.current = 0;
@@ -328,7 +332,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       report("error", `next: ${e?.message || status}`);
       setTimeout(() => loadNext(), Math.min(15000, 1500 * retries.current));
     }
-  }, [businessId, report, volume, adVolume, enableAdOverlap, startBackground, beginTailTransition]);
+  }, [businessId, report, volume, adVolume, enableAdOverlap, startBackground]);
+  loadNextRef.current = loadNext;
 
   useEffect(() => {
     const a = audio.current;
@@ -344,7 +349,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
         return;
       }
       if (itemRef.current?.type === "ad" && backgroundAudio.current && !backgroundAudio.current.paused) {
-        loadNext({ tailTransition: true });
+        beginTailTransition(backgroundAudio.current);
       } else {
         loadNext();
       }
@@ -366,7 +371,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       if (adHadBackgroundTail && bed) {
         if (bed.paused) await startBackground(completedAd.background_music);
         if (!bed.paused) {
-          loadNext({ tailTransition: true });
+          beginTailTransition(bed);
           return;
         }
       }
@@ -476,6 +481,12 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     };
     const onErr = () => {
       if (!wantPlay.current) return;
+      if (tailTransitionRef.current) {
+        const bed = backgroundAudio.current;
+        if (bed?.src && bed.paused) bed.play().catch(() => {});
+        runTailTransition();
+        return;
+      }
       setPlaying(false);
       report("error", `media error ${a.error?.code || ""}`);
       setConn("reconnecting");
@@ -493,6 +504,15 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       }, 1500);
     };
     const onOnline = () => {
+      if (wantPlay.current && tailTransitionRef.current) {
+        const bed = backgroundAudio.current;
+        if (bed?.src && bed.paused) {
+          bed.play().then(() => runTailTransition()).catch(() => {});
+        } else {
+          runTailTransition();
+        }
+        return;
+      }
       if (wantPlay.current && a.paused) {
         report("reconnect", "online");
         a.play().catch(() => loadNext());
@@ -517,12 +537,20 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       overlay.removeEventListener("ended", onOverlayEnded);
       window.removeEventListener("online", onOnline);
     };
-  }, [loadNext, report, volume, adVolume, businessId, enableAdOverlap, startBackground, runTailTransition]);
+  }, [loadNext, report, volume, adVolume, businessId, enableAdOverlap, startBackground, beginTailTransition, runTailTransition]);
 
   const play = async () => {
     wantPlay.current = true;
     setError("");
     const a = audio.current;
+    if (tailTransitionRef.current) {
+      const bed = backgroundAudio.current;
+      if (bed?.src && bed.paused) await bed.play().catch(() => {});
+      runTailTransition();
+      setConn("live");
+      setPlaying(true);
+      return;
+    }
     if (a.src && item) {
       setConn("buffering");
       try {
