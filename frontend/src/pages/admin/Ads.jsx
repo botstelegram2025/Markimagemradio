@@ -121,6 +121,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
     days: ad.days || [],
     hour_start: ad.hour_start || "",
     hour_end: ad.hour_end || "",
+    background_music_enabled: ad.background_music_enabled !== false,
     reason: "Edição no editor",
   });
   const save = async (silent) => {
@@ -187,6 +188,17 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <Field label="Título"><Input data-testid="ad-title-input" value={ad.title} onChange={(e) => set("title", e.target.value)} /></Field>
                   <Field label="Cliente"><NativeSelect testid="ad-client-select" value={ad.business_id || ""} onChange={(v) => set("business_id", v || null)}><option value="">Todas as rádios (institucional)</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect></Field>
                   <Field label="Categoria"><NativeSelect testid="ad-category-select" value={ad.category_id || ""} onChange={(v) => set("category_id", v)}><option value="">—</option>{cats.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect></Field>
+                  <div className="flex items-center gap-3 rounded-lg border border-border p-3">
+                    <Switch
+                      data-testid="ad-background-music-toggle"
+                      checked={ad.background_music_enabled !== false}
+                      onCheckedChange={(value) => set("background_music_enabled", value)}
+                    />
+                    <div>
+                      <p className="text-sm font-medium">Fundo musical automático</p>
+                      <p className="text-xs text-slate-400">Desative quando o MP3 do anúncio já tiver música de fundo.</p>
+                    </div>
+                  </div>
                 </div>
                 <CopyAssistant businessName={ad.business_name} onText={(t) => set("text", t)} />
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>

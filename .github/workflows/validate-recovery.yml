@@ -28,6 +28,7 @@ jobs:
           python -m unittest discover -s tests -p "test_music_selection.py" -v
           python -m unittest discover -s tests -p "test_ad_cleanup_policy.py" -v
           python -m unittest discover -s tests -p "test_video_audio.py" -v
+          python -m unittest discover -s tests -p "test_background_music_policy.py" -v
 
   frontend-build:
     name: Frontend production build

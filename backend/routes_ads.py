@@ -31,6 +31,7 @@ class AdIn(BaseModel):
     hour_end: str | None = None
     voice: str | None = None
     style: str | None = None
+    background_music_enabled: bool = True
 
 
 class AdPatch(BaseModel):
@@ -43,6 +44,7 @@ class AdPatch(BaseModel):
     days: list[int] | None = None
     hour_start: str | None = None
     hour_end: str | None = None
+    background_music_enabled: bool | None = None
     reason: str = ""
 
 
@@ -202,6 +204,7 @@ async def create_ad_from_video(
         "status": "rascunho",
         "audio_file_id": stored["id"],
         "audio_source": "video_extract",
+        "background_music_enabled": True,
         "duration": duration,
         "estimated_duration": duration,
         "audio_provisional": False,

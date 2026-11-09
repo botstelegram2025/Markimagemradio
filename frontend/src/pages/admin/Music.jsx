@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { toast } from "sonner";
-import { Upload, FileArchive, RefreshCw, ShieldCheck, Copy } from "lucide-react";
+import { Upload, FileArchive, RefreshCw, ShieldCheck, Copy, Music2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -116,6 +116,107 @@ function Packages({ tick }) {
   );
 }
 
+
+function BackgroundMusicLibrary() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+  const load = useCallback(async () => {
+    try {
+      const response = await api.get("/admin/background-music");
+      setData(response.data);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  }, []);
+  useEffect(() => { load(); }, [load]);
+
+  const upload = async (files) => {
+    if (!files?.length) return;
+    const fd = new FormData();
+    Array.from(files).forEach((f) => fd.append("files", f));
+    setBusy(true);
+    setResult(null);
+    try {
+      const response = await api.post("/admin/background-music/upload", fd, { timeout: 600000 });
+      setResult(response.data);
+      toast.success(String(response.data.accepted) + " fundo(s) musical(is) adicionado(s)");
+      await load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const setStatus = async (track, status) => {
+    try {
+      await api.patch("/admin/background-music/" + track.id, { status });
+      await load();
+      toast.success(status === "ativa" ? "Fundo musical ativado" : status === "pausada" ? "Fundo musical pausado" : "Fundo musical excluído da biblioteca");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Panel title="Banco de fundos musicais dos anúncios">
+        <p className="text-sm text-slate-400 mb-4">Cadastre trilhas instrumentais ou ambientes discretos para acompanhar a locução dos anúncios. A rádio escolhe uma faixa aleatória e evita repetir a mesma faixa em sequência sempre que houver outra disponível. Use somente áudios licenciados para execução pública comercial.</p>
+        <div className="grid sm:grid-cols-3 gap-3 mb-4">
+          <div className="rounded-xl border border-border p-4"><p className="text-xs text-slate-400">Tempo cadastrado</p><p className="text-xl font-bold">{data ? fmtDur(data.total_duration) : "—"}</p></div>
+          <div className="rounded-xl border border-border p-4"><p className="text-xs text-slate-400">Limite máximo</p><p className="text-xl font-bold">5 horas</p></div>
+          <div className="rounded-xl border border-border p-4"><p className="text-xs text-slate-400">Tempo disponível</p><p className="text-xl font-bold">{data ? fmtDur(data.remaining_duration) : "—"}</p></div>
+        </div>
+        <label className="relative inline-flex overflow-hidden">
+          <input
+            type="file"
+            multiple
+            accept=".mp3,audio/mpeg"
+            className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+            disabled={busy || (data?.remaining_duration ?? 0) <= 0}
+            onChange={(e) => { upload(e.target.files); e.target.value = ""; }}
+            data-testid="background-music-upload-input"
+          />
+          <span className={"inline-flex items-center h-10 px-4 rounded-md text-sm " + (busy || (data?.remaining_duration ?? 0) <= 0 ? "bg-secondary text-slate-500" : "bg-primary text-white cursor-pointer")}>
+            <Upload className="w-4 h-4 mr-2" />{busy ? "Enviando arquivos…" : "Adicionar fundos musicais MP3"}
+          </span>
+        </label>
+        <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • arquivos ativos e pausados contam no limite de cinco horas. Envie apenas trilhas com autorização para uso comercial.</p>
+      </Panel>
+
+      {result && (
+        <Panel title="Resultado do envio">
+          <p className="text-sm"><strong>{result.accepted}</strong> adicionados • <strong>{result.duplicates.length}</strong> duplicados • <strong>{result.rejected.length}</strong> rejeitados</p>
+          {result.rejected.map((r, i) => <p key={i} className="text-xs text-red-300 mt-1">✕ {r.file}: {r.reason}</p>)}
+          {result.duplicates.map((r, i) => <p key={i} className="text-xs text-amber-300 mt-1">≡ {r.file}: {r.reason}</p>)}
+        </Panel>
+      )}
+
+      <Panel title="Faixas cadastradas">
+        {!data ? <Loading /> : data.tracks.length === 0 ? <Empty>Nenhum fundo musical cadastrado.</Empty> : (
+          <Table cols={["Faixa", "Duração", "Seleções", "Status", "Ações"]} testid="background-music-table">
+            {data.tracks.map((track) => (
+              <tr key={track.id} data-testid={"background-track-" + track.id}>
+                <Td><div className="flex items-center gap-2"><Music2 className="w-4 h-4 text-slate-500 shrink-0" /><div className="min-w-0"><p className="font-semibold truncate">{track.title}</p><p className="text-xs text-slate-500 truncate">{track.artist} • {track.source_filename}</p></div></div></Td>
+                <Td className="font-mono text-xs">{fmtDur(track.duration)}</Td>
+                <Td>{track.play_count || 0}</Td>
+                <Td><StatusBadge status={track.status} /></Td>
+                <Td><NativeSelect className="h-8 w-32" value="" onChange={(v) => v && setStatus(track, v)} testid={"background-track-action-" + track.id}>
+                  <option value="">Alterar…</option>
+                  {track.status !== "ativa" && <option value="ativa">Ativar</option>}
+                  {track.status !== "pausada" && <option value="pausada">Pausar</option>}
+                  {track.status !== "excluida" && <option value="excluida">Excluir</option>}
+                </NativeSelect></Td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
 export default function Music() {
   const [tick, setTick] = useState(0);
   const verify = async () => {
@@ -134,9 +235,9 @@ export default function Music() {
       </PageHeader>
       <Importer onDone={() => setTick((t) => t + 1)} />
       <Tabs defaultValue="tracks">
-        <TabsList className="mb-4"><TabsTrigger value="tracks" data-testid="tab-tracks">Músicas</TabsTrigger><TabsTrigger value="packages" data-testid="tab-packages">Pacotes e duplicadas</TabsTrigger></TabsList>
+        <TabsList className="mb-4"><TabsTrigger value="tracks" data-testid="tab-tracks">Músicas</TabsTrigger><TabsTrigger value="packages" data-testid="tab-packages">Pacotes e duplicadas</TabsTrigger><TabsTrigger value="background" data-testid="tab-background-music">Fundos dos anúncios</TabsTrigger></TabsList>
         <TabsContent value="tracks"><Tracks tick={tick} /></TabsContent>
-        <TabsContent value="packages"><Packages tick={tick} /></TabsContent>
+        <TabsContent value="packages"><Packages tick={tick} /></TabsContent><TabsContent value="background"><BackgroundMusicLibrary /></TabsContent>
       </Tabs>
     </div>
   );

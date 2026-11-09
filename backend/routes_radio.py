@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
+from background_music_policy import choose_background_track
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
@@ -145,6 +146,25 @@ async def next_track(state, rules, dt, business_id):
     state["_wait_for_tracks_3h"] = bool(tracks)
     return None, state
 
+async def next_background_music(state):
+    rows = await db.radio_background_music.find({"status": "ativa"}, P).to_list(1000)
+    selected = choose_background_track(rows, state.get("last_background_music_id"))
+    if not selected:
+        return None
+    state["last_background_music_id"] = selected["id"]
+    await db.radio_background_music.update_one(
+        {"id": selected["id"]},
+        {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
+    )
+    return {
+        "id": selected["id"],
+        "title": selected.get("title", "Fundo musical"),
+        "artist": selected.get("artist", ""),
+        "duration": selected.get("duration", 0),
+        "media_url": media_url(selected.get("file_id")),
+    }
+
+
 async def advance(business_id):
     dt = local_now()
     rules = await get_rules(business_id)
@@ -188,6 +208,10 @@ async def advance(business_id):
                "duration": doc.get("duration", 0), "media_url": media_url(doc["audio_file_id"]), "cover_url": None,
                "category_id": doc.get("category_id")}
         await db.ads.update_one({"id": doc["id"]}, {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}})
+        out["background_music"] = (
+            await next_background_music(state)
+            if doc.get("background_music_enabled", True) else None
+        )
     else:
         out = {"type": "music", "id": doc["id"], "title": doc["title"], "artist": doc.get("artist", ""),
                "duration": doc.get("duration", 0), "media_url": media_url(doc["file_id"]),
@@ -385,7 +409,7 @@ async def media(file_id: str, request: Request, user=Depends(get_current_user)):
         raise HTTPException(404, "Arquivo não encontrado")
     if user["role"] == ROLE_CLIENT:
         own = f.get("business_id") and f["business_id"] == user.get("business_id")
-        shared = not f.get("business_id") and f["kind"] in ("music", "cover", "ad_audio")
+        shared = not f.get("business_id") and f["kind"] in ("music", "cover", "ad_audio", "radio_background")
         if not (own or shared):
             raise HTTPException(403, "Acesso negado")
     try:

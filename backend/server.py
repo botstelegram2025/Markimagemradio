@@ -77,6 +77,7 @@ async def startup():
     await db.cron_runs.create_index("run_id", unique=True)
     for coll, keys in {"ads": ["business_id", "status", "end_date"], "tracks": ["status", "sha1", "package_id"],
                        "playback_history": ["business_id", "started_at", "type"],
+                       "radio_background_music": ["status", "sha1"],
                        "subscriptions": ["business_id", "status", "mp_preapproval_id"],
                        "payments": ["business_id", "mp_payment_id"], "notifications": ["user_id"],
                        "ad_requests": ["business_id", "status"], "files": ["id"], "audit_logs": ["created_at"]}.items():

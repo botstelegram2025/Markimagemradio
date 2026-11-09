@@ -1,3 +1,5 @@
+import asyncio
+import hashlib
 import io
 import os
 import re
@@ -9,11 +11,14 @@ from mutagen.id3 import ID3
 from pydantic import BaseModel
 
 from core import (db, now_iso, new_id, require_roles, STAFF, store_file, read_file, audit, get_settings,
-                  log_error, MAX_PLAYLIST_HOURS)
+                  log_error, MAX_PLAYLIST_HOURS, delete_file_if_unreferenced)
+from background_music_policy import (MAX_BACKGROUND_MUSIC_SECONDS, MAX_BACKGROUND_MUSIC_FILE_BYTES,
+                                      background_pool_duration, can_add_background_duration)
 
 router = APIRouter()
 staff = require_roles(*STAFF)
 MAX_FILE = 30 * 1024 * 1024
+background_upload_lock = asyncio.Lock()
 
 
 def _tag(tags, key):
@@ -272,6 +277,162 @@ async def verify_files(user=Depends(staff)):
             await db.tracks.update_one({"id": t["id"]}, {"$set": {"status": "ativa"}})
     await audit(user, "music_verify", "tracks", None, {"checked": len(tracks), "missing": missing})
     return {"checked": len(tracks), "missing": missing}
+
+
+
+class BackgroundMusicPatch(BaseModel):
+    status: str
+
+
+async def current_background_music_duration():
+    rows = await db.radio_background_music.find(
+        {"status": {"$in": ["ativa", "pausada"]}},
+        {"_id": 0, "duration": 1, "status": 1},
+    ).to_list(10000)
+    return background_pool_duration(rows)
+
+
+@router.get("/admin/background-music")
+async def list_background_music(user=Depends(staff)):
+    tracks = await db.radio_background_music.find(
+        {"status": {"$ne": "excluida"}}, {"_id": 0}
+    ).sort("created_at", -1).to_list(1000)
+    used = background_pool_duration(tracks)
+    return {
+        "tracks": tracks,
+        "total_duration": used,
+        "max_duration": MAX_BACKGROUND_MUSIC_SECONDS,
+        "remaining_duration": max(0, MAX_BACKGROUND_MUSIC_SECONDS - used),
+    }
+
+
+@router.post("/admin/background-music/upload")
+async def upload_background_music(files: list[UploadFile] = File(...), user=Depends(staff)):
+    if not files:
+        raise HTTPException(400, "Selecione pelo menos um arquivo MP3.")
+
+    results = []
+    async with background_upload_lock:
+        used = await current_background_music_duration()
+        for uploaded in files[:200]:
+            filename = os.path.basename(uploaded.filename or "fundo-musical.mp3")
+            try:
+                if not filename.lower().endswith(".mp3"):
+                    results.append({"file": filename, "status": "rejected",
+                                    "reason": "Formato não permitido (somente MP3)."})
+                    continue
+
+                data = await uploaded.read(MAX_BACKGROUND_MUSIC_FILE_BYTES + 1)
+                if len(data) > MAX_BACKGROUND_MUSIC_FILE_BYTES:
+                    results.append({"file": filename, "status": "rejected",
+                                    "reason": "Arquivo maior que 30 MB."})
+                    continue
+
+                try:
+                    audio = MP3(io.BytesIO(data))
+                    duration = round(float(audio.info.length), 2)
+                    if duration < 5:
+                        raise ValueError("O áudio deve ter pelo menos 5 segundos.")
+                except Exception as exc:
+                    results.append({"file": filename, "status": "rejected",
+                                    "reason": str(exc) if isinstance(exc, ValueError)
+                                    else "Arquivo MP3 inválido ou corrompido."})
+                    continue
+
+                sha1 = hashlib.sha1(data).hexdigest()
+                duplicate = await db.radio_background_music.find_one(
+                    {"sha1": sha1, "status": {"$ne": "excluida"}}, {"_id": 0}
+                )
+                if duplicate:
+                    results.append({"file": filename, "status": "duplicate",
+                                    "track_id": duplicate["id"], "reason": "Arquivo já cadastrado."})
+                    continue
+
+                if not can_add_background_duration(used, duration):
+                    results.append({"file": filename, "status": "rejected",
+                                    "reason": "O banco de fundos musicais não pode ultrapassar 5 horas."})
+                    continue
+
+                title = os.path.splitext(filename)[0]
+                artist = "Desconhecido"
+                try:
+                    tags = ID3(io.BytesIO(data))
+                    title = _tag(tags, "TIT2") or title
+                    artist = _tag(tags, "TPE1") or artist
+                except Exception:
+                    pass
+
+                stored = await store_file(
+                    "radio_background", data, "audio/mpeg", "mp3",
+                    filename, uploaded_by=user["id"],
+                )
+                track = {
+                    "id": new_id(), "title": title[:200], "artist": artist[:200],
+                    "duration": duration, "file_id": stored["id"], "sha1": sha1,
+                    "source_filename": filename, "status": "ativa", "play_count": 0,
+                    "created_by": user["id"], "created_at": now_iso(),
+                }
+                try:
+                    await db.radio_background_music.insert_one(dict(track))
+                except Exception:
+                    try:
+                        await delete_file_if_unreferenced(stored["id"])
+                    except Exception:
+                        pass
+                    raise
+
+                used = round(used + duration, 2)
+                results.append({"file": filename, "status": "accepted",
+                                "track_id": track["id"], "duration": duration, "reason": ""})
+            except Exception as exc:
+                await log_error("radio_background_upload", f"{filename}: {exc}")
+                results.append({"file": filename, "status": "rejected",
+                                "reason": "Falha ao processar o arquivo."})
+            finally:
+                await uploaded.close()
+
+        for uploaded in files[200:]:
+            results.append({"file": os.path.basename(uploaded.filename or "arquivo"),
+                            "status": "rejected", "reason": "Limite de 200 arquivos por envio."})
+            await uploaded.close()
+
+    accepted = sum(result["status"] == "accepted" for result in results)
+    duplicates = [result for result in results if result["status"] == "duplicate"]
+    rejected = [result for result in results if result["status"] == "rejected"]
+    await audit(user, "radio_background_upload", "radio_background_music", None, {
+        "accepted": accepted, "duplicates": len(duplicates), "rejected": len(rejected),
+        "total_duration": used,
+    })
+    return {
+        "accepted": accepted, "duplicates": duplicates, "rejected": rejected, "results": results,
+        "total_duration": used, "max_duration": MAX_BACKGROUND_MUSIC_SECONDS,
+        "remaining_duration": max(0, MAX_BACKGROUND_MUSIC_SECONDS - used),
+    }
+
+
+@router.patch("/admin/background-music/{track_id}")
+async def patch_background_music(track_id: str, body: BackgroundMusicPatch, user=Depends(staff)):
+    if body.status not in ("ativa", "pausada", "excluida"):
+        raise HTTPException(400, "Status inválido.")
+
+    async with background_upload_lock:
+        track = await db.radio_background_music.find_one({"id": track_id}, {"_id": 0})
+        if not track:
+            raise HTTPException(404, "Fundo musical não encontrado.")
+
+        if body.status in ("ativa", "pausada") and track.get("status") == "excluida":
+            used = await current_background_music_duration()
+            if not can_add_background_duration(used, track.get("duration") or 0):
+                raise HTTPException(409, "Reativar esta faixa ultrapassaria o limite de 5 horas.")
+
+        await db.radio_background_music.update_one(
+            {"id": track_id}, {"$set": {"status": body.status, "updated_at": now_iso()}}
+        )
+        saved = await db.radio_background_music.find_one({"id": track_id}, {"_id": 0})
+
+    await audit(user, "radio_background_update", "radio_background_music", track_id,
+                {"status": body.status})
+    return saved
 
 
 @router.post("/admin/playlists/build")

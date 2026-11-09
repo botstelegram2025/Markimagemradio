@@ -37,6 +37,11 @@ function fadeAudioTo(audioElement, target, duration, timerRef) {
 export function RadioProvider({ businessId = null, children, enableAdOverlap = false }) {
   const audio = useRef(null);
   const overlayAudio = useRef(null);
+  const backgroundAudio = useRef(null);
+  const backgroundTrackRef = useRef(null);
+  const backgroundAdRef = useRef(null);
+  const tailTransitionRef = useRef(null);
+  const pendingTailTransitionRef = useRef(false);
   const itemRef = useRef(null);
   const mainItemRef = useRef(null);
   const overlayActiveRef = useRef(false);
@@ -72,6 +77,12 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     overlay.crossOrigin = "use-credentials";
     overlayAudio.current = overlay;
 
+    const background = new Audio();
+    background.preload = "auto";
+    background.loop = true;
+    background.crossOrigin = "use-credentials";
+    backgroundAudio.current = background;
+
     return () => {
       if (fadeTimerRef.current) clearInterval(fadeTimerRef.current);
       fadeTimerRef.current = null;
@@ -79,6 +90,11 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       a.src = "";
       overlay.pause();
       overlay.src = "";
+      const transition = tailTransitionRef.current;
+      if (transition?.timer) clearInterval(transition.timer);
+      tailTransitionRef.current = null;
+      background.pause();
+      background.src = "";
     };
   }, []);
 
@@ -92,6 +108,11 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
           : volume;
     }
     if (overlayAudio.current) overlayAudio.current.volume = adVolume;
+    if (tailTransitionRef.current) {
+      tailTransitionRef.current.targetMainVolume = volume;
+    } else if (backgroundAudio.current && !backgroundAudio.current.paused) {
+      backgroundAudio.current.volume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+    }
     localStorage.setItem("mk_vol", String(volume));
     localStorage.setItem("mk_ad_vol", String(adVolume));
   }, [volume, adVolume]);
@@ -130,13 +151,98 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     api.post("/radio/event", { type, message, business_id: businessId }).catch(() => {});
   }, [businessId]);
 
-  const loadNext = useCallback(async () => {
+  const startBackground = useCallback(async (track) => {
+    const bed = backgroundAudio.current;
+    if (!bed || !track?.media_url) return false;
+    try {
+      if (backgroundTrackRef.current !== track.id) {
+        bed.pause();
+        bed.src = mediaUrl(track.media_url);
+        backgroundTrackRef.current = track.id;
+        bed.currentTime = 0;
+      }
+      bed.volume = Math.max(0, Math.min(0.14, volume * 0.12, adVolume * 0.20));
+      await bed.play();
+      if (!wantPlay.current) {
+        bed.pause();
+        return false;
+      }
+      return true;
+    } catch (e) {
+      report("error", "background music: " + (e?.message || "falha ao iniciar trilha"));
+      bed.pause();
+      return false;
+    }
+  }, [volume, adVolume, report]);
+
+  const runTailTransition = useCallback(() => {
+    const transition = tailTransitionRef.current;
+    if (!transition || transition.timer) return;
+    transition.startedAt = Date.now();
+    transition.timer = setInterval(() => {
+      const elapsed = transition.elapsedMs + Date.now() - transition.startedAt;
+      const p = Math.min(1, elapsed / 6000);
+
+      // A música seguinte sobe durante seis segundos. O fundo ganha presença
+      // após a locução e desaparece no trecho final da transição.
+      transition.main.volume = Math.min(1, transition.targetMainVolume * Math.min(1, p / 0.8));
+      const peak = transition.peakBedVolume;
+      if (p <= 0.75) {
+        transition.bed.volume = transition.startBedVolume +
+          (peak - transition.startBedVolume) * (p / 0.75);
+      } else {
+        transition.bed.volume = peak * (1 - (p - 0.75) / 0.25);
+      }
+
+      if (p >= 1) {
+        clearInterval(transition.timer);
+        transition.bed.volume = 0;
+        transition.bed.pause();
+        transition.bed.removeAttribute("src");
+        transition.bed.load();
+        backgroundTrackRef.current = null;
+        tailTransitionRef.current = null;
+      }
+    }, 40);
+  }, []);
+
+  const beginTailTransition = useCallback((main, bed) => {
+    if (!main || !bed || bed.paused || !bed.src) return false;
+    if (tailTransitionRef.current?.timer) clearInterval(tailTransitionRef.current.timer);
+    const startBedVolume = bed.volume;
+    tailTransitionRef.current = {
+      main,
+      bed,
+      elapsedMs: 0,
+      startedAt: 0,
+      timer: null,
+      targetMainVolume: volume,
+      startBedVolume,
+      peakBedVolume: Math.max(startBedVolume, Math.min(0.28, volume * 0.28)),
+    };
+    runTailTransition();
+    return true;
+  }, [runTailTransition, volume]);
+
+  const pauseTailTransition = () => {
+    const transition = tailTransitionRef.current;
+    if (!transition || !transition.timer) return;
+    transition.elapsedMs += Date.now() - transition.startedAt;
+    clearInterval(transition.timer);
+    transition.timer = null;
+    transition.startedAt = 0;
+  };
+
+  const loadNext = useCallback(async (options = {}) => {
+    if (options.tailTransition) pendingTailTransitionRef.current = true;
     const a = audio.current;
+    const previousType = itemRef.current?.type;
     if (!a || !wantPlay.current) return;
     setConn((c) => (c === "live" ? "buffering" : c === "reconnecting" ? c : "connecting"));
     setPlaying(false);
+    let data = null;
     try {
-      let data = pendingNextRef.current;
+      data = pendingNextRef.current;
       pendingNextRef.current = null;
 
       if (!data) {
@@ -158,11 +264,36 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       fadeTimerRef.current = null;
 
       if (overlayAudio.current) overlayAudio.current.pause();
-      a.volume = data.type === "ad" ? adVolume : volume;
+      const bed = backgroundAudio.current;
+      if (data.type === "ad" && tailTransitionRef.current) {
+        if (tailTransitionRef.current.timer) clearInterval(tailTransitionRef.current.timer);
+        tailTransitionRef.current = null;
+        if (bed) {
+          bed.pause();
+          bed.removeAttribute("src");
+          bed.load();
+          backgroundTrackRef.current = null;
+        }
+      }
+      const shouldCrossfade = Boolean(
+        data.type === "music" && bed && !bed.paused && bed.src &&
+        (options.tailTransition || pendingTailTransitionRef.current || previousType === "ad")
+      );
+      a.volume = data.type === "ad" ? adVolume : shouldCrossfade ? 0 : volume;
       setItem(data);
       setError("");
       a.src = mediaUrl(data.media_url);
       await a.play();
+      if (shouldCrossfade) {
+        pendingTailTransitionRef.current = false;
+        beginTailTransition(a, bed);
+      } else if (data.type === "ad" && !enableAdOverlap && data.background_music) {
+        backgroundAdRef.current = data;
+        await startBackground(data.background_music);
+      } else if (data.type === "music") {
+        pendingTailTransitionRef.current = false;
+        backgroundAdRef.current = null;
+      }
       retries.current = 0;
       if ("mediaSession" in navigator) {
         navigator.mediaSession.metadata = new window.MediaMetadata({
@@ -170,6 +301,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
         });
       }
     } catch (e) {
+      if (data) pendingNextRef.current = data;
       const status = e?.response?.status;
       const detail = e?.response?.data?.detail;
 
@@ -196,7 +328,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       report("error", `next: ${e?.message || status}`);
       setTimeout(() => loadNext(), Math.min(15000, 1500 * retries.current));
     }
-  }, [businessId, report, volume, adVolume]);
+  }, [businessId, report, volume, adVolume, enableAdOverlap, startBackground, beginTailTransition]);
 
   useEffect(() => {
     const a = audio.current;
@@ -206,20 +338,38 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     const onEnded = () => {
       if (overlayActiveRef.current) {
         mainEndedRef.current = true;
+        if (backgroundAdRef.current?.background_music) {
+          startBackground(backgroundAdRef.current.background_music);
+        }
         return;
       }
-      loadNext();
+      if (itemRef.current?.type === "ad" && backgroundAudio.current && !backgroundAudio.current.paused) {
+        loadNext({ tailTransition: true });
+      } else {
+        loadNext();
+      }
     };
 
-    const onOverlayEnded = () => {
+    const onOverlayEnded = async () => {
+      const completedAd = backgroundAdRef.current;
+      const adHadBackgroundTail = Boolean(mainEndedRef.current && completedAd?.background_music);
       overlayActiveRef.current = false;
+      backgroundAdRef.current = null;
       if (fadeTimerRef.current) clearInterval(fadeTimerRef.current);
       fadeTimerRef.current = null;
 
-      // O anúncio e a música terminam juntos: interrompe eventual sobra da música
-      // e avança imediatamente para a próxima faixa da programação.
+      // A locução terminou. Se a música principal já havia acabado,
+      // garante que a trilha ambiente iniciou antes de buscar a próxima faixa.
       mainEndedRef.current = false;
       a.pause();
+      const bed = backgroundAudio.current;
+      if (adHadBackgroundTail && bed) {
+        if (bed.paused) await startBackground(completedAd.background_music);
+        if (!bed.paused) {
+          loadNext({ tailTransition: true });
+          return;
+        }
+      }
       loadNext();
     };
 
@@ -244,6 +394,9 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
         if (overlayActiveRef.current) {
           // A locução continua; a música já terminou.
           mainEndedRef.current = true;
+          if (backgroundAdRef.current?.background_music) {
+            startBackground(backgroundAdRef.current.background_music);
+          }
         } else {
           // Sem locução ativa, segue diretamente para a próxima faixa.
           loadNext();
@@ -284,6 +437,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
           }
 
           overlayActiveRef.current = true;
+          backgroundAdRef.current = ad;
 
           // Reduz a música em 1 segundo antes de iniciar a locução.
           await fadeAudioTo(a, volume * 0.10, 1000, fadeTimerRef);
@@ -333,6 +487,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
           a.load();
           a.currentTime = t;
           a.play().catch(() => loadNext());
+          if (overlayActiveRef.current) overlay.play().catch(() => {});
+          if (backgroundAudio.current?.src) backgroundAudio.current.play().catch(() => {});
         } else loadNext();
       }, 1500);
     };
@@ -340,6 +496,9 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       if (wantPlay.current && a.paused) {
         report("reconnect", "online");
         a.play().catch(() => loadNext());
+        if (overlayActiveRef.current) overlay.play().catch(() => {});
+        if (backgroundAudio.current?.src) backgroundAudio.current.play().catch(() => {});
+        runTailTransition();
       }
     };
     a.addEventListener("ended", onEnded);
@@ -358,7 +517,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       overlay.removeEventListener("ended", onOverlayEnded);
       window.removeEventListener("online", onOnline);
     };
-  }, [loadNext, report, volume, adVolume, businessId, enableAdOverlap]);
+  }, [loadNext, report, volume, adVolume, businessId, enableAdOverlap, startBackground, runTailTransition]);
 
   const play = async () => {
     wantPlay.current = true;
@@ -369,6 +528,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       try {
         await a.play();
         if (overlayActiveRef.current) await overlayAudio.current?.play();
+        if (backgroundAudio.current?.src) await backgroundAudio.current.play().catch(() => {});
+        runTailTransition();
         return;
       } catch {
         /* fall through to next item */
@@ -380,6 +541,8 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     wantPlay.current = false;
     audio.current?.pause();
     overlayAudio.current?.pause();
+    backgroundAudio.current?.pause();
+    pauseTailTransition();
     setPlaying(false);
     setConn("idle");
   };
