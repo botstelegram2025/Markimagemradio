@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       authorize_production:
-        description: "Autorizo publicar esta versão na rádio em produção"
+        description: "Marcado: publicar em produção. Desmarcado: apenas testar o acesso à VPS."
         required: true
         type: boolean
         default: false
@@ -75,10 +75,65 @@ jobs:
           CI: "true"
         run: yarn build
 
+  preflight:
+    name: Testar acesso à VPS sem publicar
+    if: github.event_name == 'workflow_dispatch'
+    needs:
+      - validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar segredos de publicação
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          SSH_USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          test -n "$SSH_HOST" || { echo "Secret MARKIMAGEM_RADIO_HOST ausente"; exit 1; }
+          test -n "$SSH_USER" || { echo "Secret MARKIMAGEM_RADIO_USER ausente"; exit 1; }
+          test -n "$SSH_PRIVATE_KEY" || { echo "Secret MARKIMAGEM_RADIO_SSH_PRIVATE_KEY ausente"; exit 1; }
+          test -n "$SSH_KNOWN_HOSTS" || { echo "Secret MARKIMAGEM_RADIO_KNOWN_HOSTS ausente"; exit 1; }
+
+      - name: Preparar conexão SSH segura
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+
+      - name: Fixar chave pública do servidor
+        shell: bash
+        env:
+          SSH_KNOWN_HOSTS: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+
+      - name: Verificar SSH, executor e serviços sem alterar a rádio
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          SSH_USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          SSH_PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${SSH_PORT:-22}"
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$SSH_USER@$SSH_HOST" '
+            set -eu
+            test -d /opt/markimagemradio-novo/frontend/node_modules
+            test -x /usr/local/sbin/markimagemradio-deploy
+            sudo -n -l /usr/local/sbin/markimagemradio-deploy /tmp/markimagemradio-deploy-preflight 0000000000000000000000000000000000000000 >/dev/null
+            systemctl is-active --quiet markimagemradio-frontend.service
+            systemctl is-active --quiet markimagemradio-backend.service
+            systemctl is-active --quiet markimagem-radio-liquidsoap.service
+            echo "SSH, executor restrito e serviços confirmados. Nenhuma publicação foi realizada."
+          '
+
   deploy:
     name: Publicar na rádio (requer autorização explícita)
     needs:
       - validate
+      - preflight
     if: >-
       github.event_name == 'workflow_dispatch' &&
       inputs.authorize_production == true &&

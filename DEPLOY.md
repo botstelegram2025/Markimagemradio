@@ -5,10 +5,12 @@
 1. Abrir um Pull Request para `main`.
 2. Aguardar o workflow **MarkImagem Rádio - CI e publicação controlada** concluir todos os testes.
 3. Revisar e integrar o Pull Request na `main`.
-4. Para colocar a versão no ar, abrir **Actions → MarkImagem Rádio - CI e publicação controlada → Run workflow**, selecionar `main` e marcar `Autorizo publicar esta versão na rádio em produção`.
-5. O workflow repete os testes e só então publica. O deploy envia apenas os dois arquivos da transição, compila usando a cópia de trabalho atual da VPS, preserva as demais alterações locais, faz backup e verifica HTTP/serviços. Se algo falhar, restaura o build anterior.
+4. Na primeira configuração, instalar o acesso SSH restrito na VPS uma única vez e cadastrar os cinco secrets descritos abaixo.
+5. Abrir **Actions → MarkImagem Rádio - CI e publicação controlada → Run workflow**, selecionar `main` e deixar a autorização de produção desmarcada. Essa execução roda os testes e o preflight remoto: valida a chave SSH, o executor restrito, as permissões e o estado dos três serviços, sem publicar, reiniciar ou alterar a rádio.
+6. Somente depois de o preflight concluir com sucesso, abrir novamente **Run workflow**, selecionar `main` e marcar **Autorizo publicar esta versão na rádio em produção**.
+7. O workflow repete os testes e publica apenas os dois arquivos da transição e o build do frontend. Faz backup, verifica HTTP e serviços e executa rollback se algo falhar.
 
-A publicação de produção é manual e explícita. Um push ou merge na `main` nunca publica a rádio automaticamente.
+A publicação de produção é manual e explícita. Um push ou merge na `main` nunca publica a rádio automaticamente. Com a autorização desmarcada, o workflow apenas verifica a conexão e a instalação.
 
 ## Configuração inicial (uma única vez)
 
