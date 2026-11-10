@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Users, UserPlus, Wallet, Megaphone, Library, Inbox, AlertTriangle, CheckCircle2, XCircle, Clock, Radio, Music2 } from "lucide-react";
 import { PageHeader, StatCard, Panel, Loading, StatusBadge } from "@/components/common";
 import { api } from "@/lib/api";
 import { brl, fmtDate, fmtDateTime, fmtDur } from "@/lib/format";
+import { dashboardPayloadIssues, normalizeDashboard, normalizeLiveStatus } from "./dashboardData";
 import { useAuth } from "@/context/AuthContext";
 
 const SERVICES = [["storage", "Armazenamento de áudio"], ["tts_provisional", "Voz provisória (OpenAI)"], ["voice_clone", "Clonagem de voz (ElevenLabs)"], ["mercadopago", "Mercado Pago"], ["webhook_secret", "Webhook Mercado Pago"], ["email", "E-mail de notificações"]];
@@ -17,12 +18,39 @@ const Service = ({ ok, label }) => (
 
 export default function Dashboard() {
   const [d, setD] = useState(null);
+  const [dashboardError, setDashboardError] = useState(false);
+  const [dashboardWarning, setDashboardWarning] = useState(false);
   const [live, setLive] = useState({ clients: [], online: 0, users_online_total: 0, updated_at: null });
   const [liveError, setLiveError] = useState(false);
   const { user } = useAuth();
-  useEffect(() => {
-    api.get("/admin/dashboard").then((r) => setD(r.data));
+
+  const loadDashboard = useCallback(() => {
+    setDashboardError(false);
+    setDashboardWarning(false);
+    api.get("/admin/dashboard")
+      .then((r) => {
+        const issues = dashboardPayloadIssues(r.data);
+        if (issues.length) {
+          console.warn("A API /admin/dashboard retornou campos ausentes ou inválidos:", {
+            issues,
+            responseKeys: r.data && typeof r.data === "object" && !Array.isArray(r.data)
+              ? Object.keys(r.data)
+              : [],
+          });
+          setDashboardWarning(true);
+        }
+        setD(normalizeDashboard(r.data));
+      })
+      .catch((error) => {
+        console.error("Não foi possível carregar o dashboard administrativo:", error);
+        setDashboardError(true);
+        setD(normalizeDashboard({}));
+      });
   }, []);
+
+  useEffect(() => {
+    loadDashboard();
+  }, [loadDashboard]);
 
   useEffect(() => {
     let active = true;
@@ -30,7 +58,7 @@ export default function Dashboard() {
       api.get("/admin/radio/online")
         .then((r) => {
           if (active) {
-            setLive(r.data);
+            setLive(normalizeLiveStatus(r.data));
             setLiveError(false);
           }
         })
@@ -50,7 +78,19 @@ export default function Dashboard() {
   const s = d.subscriptions;
   return (
     <div className="space-y-8">
-      <PageHeader title="Dashboard" subtitle={`Bem-vindo, ${user.name}. Visão geral da operação MarkImagem Rádio Web.`} />
+      <PageHeader title="Dashboard" subtitle={`Bem-vindo, ${user?.name || "equipe"}. Visão geral da operação MarkImagem Rádio Web.`} />
+      {(dashboardError || dashboardWarning) && (
+        <Panel title={dashboardError ? "Não foi possível carregar os indicadores" : "Alguns indicadores vieram incompletos"}>
+          <p className="text-sm text-slate-400">
+            {dashboardError
+              ? "O painel está aberto com valores seguros, mas a consulta ao servidor falhou."
+              : "O painel está aberto, mas o servidor não enviou todos os campos esperados. Os indicadores ausentes aparecem como zero até a próxima atualização."}
+          </p>
+          <button type="button" onClick={loadDashboard} className="mt-3 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+            Tentar novamente
+          </button>
+        </Panel>
+      )}
       <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard testid="stat-clients-active" label="Clientes ativos" value={d.clients_active} icon={Users} />
         <StatCard testid="stat-clients-new" label="Novos (30 dias)" value={d.clients_new_30d} icon={UserPlus} />
