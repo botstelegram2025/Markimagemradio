@@ -120,13 +120,50 @@ jobs:
           PORT="${SSH_PORT:-22}"
           ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$SSH_USER@$SSH_HOST" '
             set -eu
-            test -d /opt/markimagemradio-novo/frontend/node_modules
-            test -x /usr/local/sbin/markimagemradio-deploy
-            sudo -n -l /usr/local/sbin/markimagemradio-deploy /tmp/markimagemradio-deploy-preflight 0000000000000000000000000000000000000000 >/dev/null
-            systemctl is-active --quiet markimagemradio-frontend.service
-            systemctl is-active --quiet markimagemradio-backend.service
-            systemctl is-active --quiet markimagem-radio-liquidsoap.service
-            echo "SSH, executor restrito e serviços confirmados. Nenhuma publicação foi realizada."
+
+            echo "[1/5] Verificando diretório da aplicação..."
+            if test -d /opt/markimagemradio-novo/frontend/node_modules; then
+              echo "OK: frontend e dependências encontrados."
+            else
+              echo "FALHA: /opt/markimagemradio-novo/frontend/node_modules não existe."
+              exit 11
+            fi
+
+            echo "[2/5] Verificando executor restrito..."
+            if test -x /usr/local/sbin/markimagemradio-deploy; then
+              echo "OK: executor existe e é executável."
+            else
+              echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
+              exit 12
+            fi
+
+            echo "[3/5] Verificando autorização sudo sem executar publicação..."
+            if sudo -n -l /usr/local/sbin/markimagemradio-deploy /tmp/markimagemradio-deploy-preflight 0000000000000000000000000000000000000000; then
+              echo "OK: sudo permite invocar somente o executor configurado."
+            else
+              echo "FALHA: regra sudoers do usuário de deploy ausente ou incorreta."
+              exit 13
+            fi
+
+            check_service() {
+              service="$1"
+              if systemctl is-active --quiet "$service"; then
+                echo "OK: serviço $service ativo."
+              else
+                state="$(systemctl is-active "$service" 2>/dev/null || true)"
+                echo "FALHA: serviço $service não está ativo (estado: ${state:-desconhecido})."
+                return 1
+              fi
+            }
+
+            echo "[4/5] Verificando frontend..."
+            check_service markimagemradio-frontend.service || exit 14
+
+            echo "[5/5] Verificando backend e Liquidsoap..."
+            check_service markimagemradio-backend.service || exit 15
+            check_service markimagem-radio-liquidsoap.service || exit 16
+
+            echo "SUCESSO: SSH, permissões e três serviços confirmados. Nenhuma publicação foi realizada."
           '
 
   deploy:
