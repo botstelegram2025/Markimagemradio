@@ -9,6 +9,7 @@ import { PageHeader, Panel, StatusBadge, Table, Td, Loading, Field, Empty, Nativ
 import { api, errMsg } from "@/lib/api";
 import { brl, fmtDate } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
+import { extractApiList, unwrapApiPayload } from "@/lib/apiResponse";
 
 function NewClient({ open, onClose, onDone }) {
   const [f, setF] = useState({ name: "", email: "", password: "", business_name: "", phone: "", segment: "" });
@@ -47,12 +48,35 @@ function ClientDetail({ id, onClose, onChanged }) {
   const [planId, setPlanId] = useState("");
   const { user } = useAuth();
   const isSuper = user.role === "superadmin";
-  const load = useCallback(() => api.get(`/admin/clients/${id}`).then((r) => setD(r.data)), [id]);
+  const load = useCallback(() => api.get(`/admin/clients/${id}`)
+    .then((r) => {
+      const payload = unwrapApiPayload(r.data) || {};
+      setD({
+        ...payload,
+        business: payload.business && typeof payload.business === "object" ? payload.business : {},
+        radio_access: payload.radio_access && typeof payload.radio_access === "object" ? payload.radio_access : {},
+        users: extractApiList(payload, ["users"]),
+        ads: extractApiList(payload, ["ads"]),
+        subscriptions: extractApiList(payload, ["subscriptions"]),
+        payments: extractApiList(payload, ["payments"]),
+      });
+    })
+    .catch((error) => {
+      console.error("Não foi possível carregar os detalhes do cliente.", error);
+      setD({ business: {}, radio_access: {}, users: [], ads: [], subscriptions: [], payments: [] });
+    }), [id]);
   useEffect(() => {
     if (!id) return;
     setD(null);
     load();
-    if (isSuper) api.get("/admin/plans").then((r) => setPlans(r.data));
+    if (isSuper) {
+      api.get("/admin/plans")
+        .then((r) => setPlans(extractApiList(r.data, ["plans", "items", "results"])))
+        .catch((error) => {
+          console.error("Não foi possível carregar os planos para liberação manual.", error);
+          setPlans([]);
+        });
+    }
   }, [id, load, isSuper]);
   const setStatus = async (status) => {
     try {
@@ -110,7 +134,13 @@ export default function Clients() {
   const [sel, setSel] = useState(null);
   const [newOpen, setNewOpen] = useState(false);
   const { user } = useAuth();
-  const load = useCallback(() => api.get("/admin/clients", { params: { q } }).then((r) => setRows(r.data)), [q]);
+  const load = useCallback(() => api.get("/admin/clients", { params: { q } })
+    .then((r) => setRows(extractApiList(r.data, ["clients", "businesses", "items", "results"])
+      .filter((item) => item && typeof item === "object" && !Array.isArray(item))))
+    .catch((error) => {
+      console.error("Não foi possível carregar a lista de clientes.", error);
+      setRows([]);
+    }), [q]);
   useEffect(() => {
     const t = setTimeout(load, 300);
     return () => clearTimeout(t);

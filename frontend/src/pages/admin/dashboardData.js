@@ -1,3 +1,5 @@
+import { unwrapApiPayload } from "../../lib/apiResponse";
+
 const SUBSCRIPTION_STATUSES = [
   "ativa",
   "teste",
@@ -33,12 +35,10 @@ function asCount(value) {
 }
 
 function dashboardSource(payload) {
-  const source = asRecord(payload);
-  for (const key of ["dashboard", "data", "result"]) {
-    const nested = asRecord(source[key]);
-    if (["subscriptions", "ads", "services", "clients_active"].some((field) => field in nested)) {
-      return nested;
-    }
+  const source = asRecord(unwrapApiPayload(payload));
+  const nested = asRecord(source.dashboard);
+  if (["subscriptions", "ads", "services", "clients_active"].some((field) => field in nested)) {
+    return nested;
   }
   return source;
 }
@@ -108,7 +108,7 @@ export function normalizeDashboard(payload) {
 }
 
 export function normalizeLiveStatus(payload) {
-  const source = asRecord(payload);
+  const source = asRecord(unwrapApiPayload(payload));
   return {
     clients: Array.isArray(source.clients)
       ? source.clients.filter((item) => item && typeof item === "object" && !Array.isArray(item))

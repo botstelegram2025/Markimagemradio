@@ -48,6 +48,26 @@ describe("normalizeDashboard", () => {
     expect(dashboardPayloadIssues(payload)).toEqual([]);
   });
 
+  test("aceita dashboard dentro de envelopes aninhados", () => {
+    const normalized = normalizeDashboard({
+      data: {
+        result: {
+          dashboard: {
+            clients_active: 9,
+            subscriptions: { ativa: 3 },
+            ads: { em_veiculacao: 4 },
+            services: { storage: true },
+          },
+        },
+      },
+    });
+
+    expect(normalized.clients_active).toBe(9);
+    expect(normalized.subscriptions.ativa).toBe(3);
+    expect(normalized.ads.em_veiculacao).toBe(4);
+    expect(normalized.services.storage).toBe(true);
+  });
+
   test("aceita dashboard dentro do envelope data", () => {
     const normalized = normalizeDashboard({
       data: {
