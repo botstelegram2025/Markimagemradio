@@ -14,6 +14,25 @@ const FEATURES = [
   [Mic, "Você pede, nós produzimos", "Solicite novos anúncios e atualizações direto pelo painel."],
 ];
 
+function normalizePublicPlans(payload) {
+  const rows = Array.isArray(payload)
+    ? payload
+    : Array.isArray(payload?.plans)
+      ? payload.plans
+      : Array.isArray(payload?.items)
+        ? payload.items
+        : Array.isArray(payload?.data)
+          ? payload.data
+          : [];
+
+  return rows
+    .filter((plan) => plan && typeof plan === "object" && !Array.isArray(plan))
+    .map((plan) => ({
+      ...plan,
+      features: Array.isArray(plan.features) ? plan.features : [],
+    }));
+}
+
 function PlanCard({ p, i }) {
   const price = p.promo_price || p.price;
   return (
@@ -41,7 +60,9 @@ export default function Landing() {
   const [plans, setPlans] = useState([]);
   const { user } = useAuth();
   useEffect(() => {
-    api.get("/plans").then((r) => setPlans(r.data)).catch(() => {});
+    api.get("/plans")
+      .then((r) => setPlans(normalizePublicPlans(r.data)))
+      .catch(() => setPlans([]));
   }, []);
   return (
     <div className="min-h-screen">
