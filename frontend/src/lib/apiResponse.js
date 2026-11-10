@@ -73,6 +73,18 @@ function visitPreferred(value, preferredKeys, depth, visited) {
   return null;
 }
 
+export function hasApiList(payload, preferredKeys = []) {
+  if (Array.isArray(payload)) return true;
+  if (!payload || typeof payload !== "object") return false;
+  for (const key of preferredKeys) {
+    if (Array.isArray(payload[key])) return true;
+  }
+  for (const key of WRAPPER_KEYS) {
+    if (hasApiList(payload[key], preferredKeys)) return true;
+  }
+  return false;
+}
+
 export function normalizeReportPayload(payload) {
   const source = unwrapApiPayload(payload);
   const columnsPayload = extractApiList(source, ["columns", "headers", "fields"], false);
