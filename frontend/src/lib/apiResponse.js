@@ -1,4 +1,4 @@
-const WRAPPER_KEYS = ["data", "result", "payload", "response"];
+const WRAPPER_KEYS = ["data", "result", "payload", "response", "report", "dashboard"];
 const LIST_KEYS = [
   "items",
   "results",
