@@ -36,6 +36,8 @@ export function unwrapApiPayload(payload, maxDepth = 6) {
 
 function keyedCollection(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const keys = Object.keys(value);
+  if (keys.some((key) => WRAPPER_KEYS.includes(key) || LIST_KEYS.includes(key))) return null;
   const values = Object.values(value);
   if (values.length === 0) return [];
   return values.every((item) =>
