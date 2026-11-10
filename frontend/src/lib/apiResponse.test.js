@@ -49,6 +49,18 @@ describe("normalizeReportPayload", () => {
     expect(normalizeReportPayload(payload)).toEqual(payload);
   });
 
+  test("normaliza relatório dentro de envelope report", () => {
+    expect(normalizeReportPayload({
+      report: {
+        columns: ["Cliente"],
+        rows: [["Mercado A"]],
+      },
+    })).toEqual({
+      columns: ["Cliente"],
+      rows: [["Mercado A"]],
+    });
+  });
+
   test("normaliza relatório dentro de envelopes aninhados", () => {
     const payload = {
       data: {
