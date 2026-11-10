@@ -1,4 +1,4 @@
-import { unwrapApiPayload } from "@/lib/apiResponse";
+import { unwrapApiPayload } from "../../lib/apiResponse";
 
 const SUBSCRIPTION_STATUSES = [
   "ativa",
