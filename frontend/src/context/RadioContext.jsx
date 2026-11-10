@@ -7,7 +7,6 @@ import {
   getBackgroundBedVolume,
   getMusicEndFadeProgress,
   getMusicPlaybackEndSeconds,
-  getMusicFadeStartSeconds,
   hasBackgroundTailElapsed,
 } from "./audioTransition";
 
@@ -628,7 +627,6 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       }
 
       const endSeconds = getMusicPlaybackEndSeconds(duration);
-      const fadeStartSeconds = getMusicFadeStartSeconds(duration);
       const fadeProgress = getMusicEndFadeProgress(a.currentTime, duration);
       a.volume = volume * (1 - fadeProgress);
       setProgress(endSeconds ? Math.min(1, a.currentTime / endSeconds) : 0);
@@ -647,10 +645,10 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
         const prefetchTask = (async () => {
           try {
             const due = await api.get("/radio/ad-due", { params });
-            if (!due.data?.due || !wantPlay.current || itemRef.current !== current) return;
+            if (!due.data?.due || itemRef.current !== current) return;
             const response = await api.post("/radio/next", null, { params });
             const ad = response.data;
-            if (!wantPlay.current || itemRef.current !== current) return;
+            if (itemRef.current !== current) return;
             if (ad.type === "ad") {
               pendingAdRef.current = ad;
               overlay.src = mediaUrl(ad.media_url);
@@ -667,7 +665,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
 
       // Nas músicas acima de quatro minutos, inicia o fade aos 3:58,5
       // e corta aos 4:00. Nas menores, usa o mesmo fade no fim natural.
-      if (a.currentTime >= endSeconds || (fadeStartSeconds !== null && a.currentTime >= endSeconds)) {
+      if (a.currentTime >= endSeconds) {
         if (!mainEndedRef.current) finishMusicAtBoundary();
       }
     };
