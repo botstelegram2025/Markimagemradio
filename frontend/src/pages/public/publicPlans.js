@@ -1,4 +1,4 @@
-import { extractApiList } from "@/lib/apiResponse";
+import { extractApiList } from "../../lib/apiResponse";
 
 export function normalizePublicPlans(payload) {
   return extractApiList(payload, ["plans", "items", "results", "rows"])
