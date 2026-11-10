@@ -10,7 +10,7 @@ describe("normalizePublicPlans", () => {
     ["envelope plans", { plans: [{ id: "p1" }] }],
     ["envelope items", { items: [{ id: "p1" }] }],
     ["envelope data", { data: [{ id: "p1" }] }],
-    ["envelopes aninhados", { data: { result: { payload: { items: [{ id: "p1" }] } } }],
+    ["envelopes aninhados", { data: { result: { payload: { items: [{ id: "p1" }] } } } }],
   ])("aceita listas dentro de %s", (_label, payload) => {
     expect(normalizePublicPlans(payload)).toHaveLength(1);
     expect(normalizePublicPlans(payload)[0].id).toBe("p1");
