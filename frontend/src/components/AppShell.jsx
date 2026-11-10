@@ -10,6 +10,7 @@ import { MiniPlayer } from "@/components/RadioPlayer";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { api } from "@/lib/api";
 import { fmtDateTime, LABELS } from "@/lib/format";
+import { normalizeNotifications } from "./notificationsData";
 import { Loading } from "@/components/common";
 
 const ADMIN_NAV = [
@@ -54,7 +55,9 @@ export const Logo = ({ small }) => (
 
 function Notifications() {
   const [data, setData] = useState({ items: [], unread: 0 });
-  const load = () => api.get("/notifications").then((r) => setData(r.data)).catch(() => {});
+  const load = () => api.get("/notifications")
+    .then((r) => setData(normalizeNotifications(r.data)))
+    .catch(() => setData({ items: [], unread: 0 }));
   useEffect(() => {
     load();
     const t = setInterval(load, 60000);
