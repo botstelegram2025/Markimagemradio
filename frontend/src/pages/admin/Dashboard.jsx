@@ -5,6 +5,7 @@ import { PageHeader, StatCard, Panel, Loading, StatusBadge } from "@/components/
 import { api } from "@/lib/api";
 import { brl, fmtDate, fmtDateTime, fmtDur } from "@/lib/format";
 import { dashboardPayloadIssues, normalizeDashboard, normalizeLiveStatus } from "./dashboardData";
+import { unwrapApiPayload } from "@/lib/apiResponse";
 import { useAuth } from "@/context/AuthContext";
 
 const SERVICES = [["storage", "Armazenamento de áudio"], ["tts_provisional", "Voz provisória (OpenAI)"], ["voice_clone", "Clonagem de voz (ElevenLabs)"], ["mercadopago", "Mercado Pago"], ["webhook_secret", "Webhook Mercado Pago"], ["email", "E-mail de notificações"]];
@@ -33,8 +34,8 @@ export default function Dashboard() {
         if (issues.length) {
           console.warn("A API /admin/dashboard retornou campos ausentes ou inválidos:", {
             issues,
-            responseKeys: r.data && typeof r.data === "object" && !Array.isArray(r.data)
-              ? Object.keys(r.data)
+            responseKeys: unwrapApiPayload(r.data) && typeof unwrapApiPayload(r.data) === "object" && !Array.isArray(unwrapApiPayload(r.data))
+              ? Object.keys(unwrapApiPayload(r.data))
               : [],
           });
           setDashboardWarning(true);
