@@ -32,8 +32,19 @@ function asCount(value) {
   return Number.isFinite(count) && count >= 0 ? count : 0;
 }
 
-export function dashboardPayloadIssues(payload) {
+function dashboardSource(payload) {
   const source = asRecord(payload);
+  for (const key of ["dashboard", "data", "result"]) {
+    const nested = asRecord(source[key]);
+    if (["subscriptions", "ads", "services", "clients_active"].some((field) => field in nested)) {
+      return nested;
+    }
+  }
+  return source;
+}
+
+export function dashboardPayloadIssues(payload) {
+  const source = dashboardSource(payload);
   const issues = [];
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     return ["resposta"];
@@ -59,7 +70,7 @@ export function dashboardPayloadIssues(payload) {
 }
 
 export function normalizeDashboard(payload) {
-  const source = asRecord(payload);
+  const source = dashboardSource(payload);
   const subscriptions = asRecord(source.subscriptions);
   const ads = asRecord(source.ads);
   const services = asRecord(source.services);
