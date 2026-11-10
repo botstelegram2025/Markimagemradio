@@ -30,12 +30,13 @@ export default function Dashboard() {
     setDashboardWarning(false);
     api.get("/admin/dashboard")
       .then((r) => {
+        const responsePayload = unwrapApiPayload(r.data);
         const issues = dashboardPayloadIssues(r.data);
         if (issues.length) {
           console.warn("A API /admin/dashboard retornou campos ausentes ou inválidos:", {
             issues,
-            responseKeys: unwrapApiPayload(r.data) && typeof unwrapApiPayload(r.data) === "object" && !Array.isArray(unwrapApiPayload(r.data))
-              ? Object.keys(unwrapApiPayload(r.data))
+            responseKeys: responsePayload && typeof responsePayload === "object" && !Array.isArray(responsePayload)
+              ? Object.keys(responsePayload)
               : [],
           });
           setDashboardWarning(true);
