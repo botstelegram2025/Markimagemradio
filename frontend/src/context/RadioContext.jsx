@@ -7,6 +7,7 @@ import {
   getBackgroundBedVolume,
   getMusicEndFadeProgress,
   getMusicPlaybackEndSeconds,
+  getMusicFadeStartSeconds,
   hasBackgroundTailElapsed,
 } from "./audioTransition";
 
@@ -117,12 +118,15 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     if (audio.current) {
       const current = itemRef.current;
       const duration = audio.current.duration;
-      const musicFade = current?.type === "music"
+      const musicFadeStart = current?.type === "music"
+        ? getMusicFadeStartSeconds(duration)
+        : null;
+      const musicFade = musicFadeStart !== null && audio.current.currentTime >= musicFadeStart
         ? getMusicEndFadeProgress(audio.current.currentTime, duration)
         : 0;
       audio.current.volume = current?.type === "ad"
         ? adVolume
-        : musicFade > 0
+        : musicFadeStart !== null && audio.current.currentTime >= musicFadeStart
           ? volume * (1 - musicFade)
           : overlayActiveRef.current
             ? volume * 0.10
@@ -513,7 +517,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       a.pause();
       a.volume = 0;
       overlay.volume = adVolume;
-      if (overlay.src !== mediaUrl(ad.media_url)) {
+      if (overlay.getAttribute("src") !== mediaUrl(ad.media_url)) {
         overlay.src = mediaUrl(ad.media_url);
         overlay.load();
       }
@@ -527,7 +531,12 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
           })
         : Promise.resolve(false);
       const adPromise = overlay.play();
-      const [,] = await Promise.all([bedPromise, adPromise]);
+      await Promise.all([bedPromise, adPromise]);
+      if (!wantPlay.current) {
+        overlay.pause();
+        backgroundAudio.current?.pause();
+        return;
+      }
       setConn("live");
       setPlaying(true);
       if ("mediaSession" in navigator) {
@@ -627,8 +636,11 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       }
 
       const endSeconds = getMusicPlaybackEndSeconds(duration);
+      const fadeStartSeconds = getMusicFadeStartSeconds(duration);
       const fadeProgress = getMusicEndFadeProgress(a.currentTime, duration);
-      a.volume = volume * (1 - fadeProgress);
+      if (fadeStartSeconds !== null && a.currentTime >= fadeStartSeconds) {
+        a.volume = volume * (1 - fadeProgress);
+      }
       setProgress(endSeconds ? Math.min(1, a.currentTime / endSeconds) : 0);
 
       // Consulta e pré-carrega o próximo anúncio nos 15 segundos finais.
