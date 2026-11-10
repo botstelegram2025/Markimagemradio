@@ -6,6 +6,7 @@ import { Logo } from "@/components/AppShell";
 import { api } from "@/lib/api";
 import { brl } from "@/lib/format";
 import { normalizePublicPlans } from "./publicPlans";
+import { hasApiList } from "@/lib/apiResponse";
 import { useAuth, homeFor } from "@/context/AuthContext";
 
 const FEATURES = [
@@ -45,7 +46,7 @@ export default function Landing() {
     api.get("/plans")
       .then((r) => {
         const normalized = normalizePublicPlans(r.data);
-        if (!Array.isArray(r.data)) {
+        if (!hasApiList(r.data, ["plans", "items", "results", "rows"])) {
           console.error("A API /plans retornou um formato inesperado.", {
             type: typeof r.data,
             keys: r.data && typeof r.data === "object" ? Object.keys(r.data) : [],
