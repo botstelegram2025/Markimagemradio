@@ -152,7 +152,7 @@ jobs:
               echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
               exit 12
             fi
-            if grep -q 'DEPLOY_EXECUTOR_VERSION="ci-build-artifact-20261110"' /usr/local/sbin/markimagemradio-deploy; then
+            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"ci-build-artifact-20261110\"" /usr/local/sbin/markimagemradio-deploy; then
               echo "OK: executor atualizado para receber o build pronto do GitHub Actions."
             else
               echo "FALHA: executor antigo detectado. Reexecute o instalador atualizado uma vez na VPS."
