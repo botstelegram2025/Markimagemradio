@@ -34,7 +34,7 @@ export function unwrapApiPayload(payload, maxDepth = 6) {
   return current;
 }
 
-export function extractApiList(payload, preferredKeys = []) {
+export function extractApiList(payload, preferredKeys = [], allowGenericFallback = true) {
   const keys = [...new Set([...preferredKeys, ...LIST_KEYS, ...WRAPPER_KEYS])];
   const visited = new Set();
 
@@ -53,12 +53,29 @@ export function extractApiList(payload, preferredKeys = []) {
     return null;
   };
 
-  return visit(payload, 0) || [];
+  const preferred = preferredKeys.length
+    ? visitPreferred(payload, preferredKeys, 0, new Set())
+    : null;
+  return preferred || (allowGenericFallback ? visit(payload, 0) : null) || [];
+}
+
+function visitPreferred(value, preferredKeys, depth, visited) {
+  if (Array.isArray(value)) return null;
+  if (!value || typeof value !== "object" || depth > 6 || visited.has(value)) return null;
+  visited.add(value);
+  for (const key of preferredKeys) {
+    if (Array.isArray(value[key])) return value[key];
+  }
+  for (const key of WRAPPER_KEYS) {
+    const found = visitPreferred(value[key], preferredKeys, depth + 1, visited);
+    if (found) return found;
+  }
+  return null;
 }
 
 export function normalizeReportPayload(payload) {
   const source = unwrapApiPayload(payload);
-  const columnsPayload = extractApiList(source, ["columns", "headers", "fields"]);
+  const columnsPayload = extractApiList(source, ["columns", "headers", "fields"], false);
   const rawRows = extractApiList(source, ["rows", "records", "items", "results"]);
   const columns = columnsPayload.map((column) => {
     if (typeof column === "string") return column;
