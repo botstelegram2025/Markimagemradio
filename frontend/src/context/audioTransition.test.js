@@ -1,19 +1,78 @@
 import {
+  BACKGROUND_AD_MAX_VOLUME,
   BACKGROUND_CROSSFADE_MS,
+  BACKGROUND_FADE_IN_MS,
   BACKGROUND_TAIL_MS,
+  MUSIC_CUTOFF_SECONDS,
+  MUSIC_END_FADE_MS,
   getAudioCrossfadeProgress,
+  getAudioFadeProgress,
+  getBackgroundBedVolume,
+  getMusicEndFadeProgress,
+  getMusicFadeStartSeconds,
+  getMusicPlaybackEndSeconds,
   hasBackgroundTailElapsed,
 } from "./audioTransition";
 
-describe("anúncio: transição do fundo para a próxima faixa", () => {
-  test("mantém o fundo durante seis segundos completos após a locução", () => {
+describe("limite e fade-out da música", () => {
+  test("encerra músicas acima de quatro minutos exatamente aos 240 segundos", () => {
+    expect(MUSIC_CUTOFF_SECONDS).toBe(240);
+    expect(getMusicPlaybackEndSeconds(300)).toBe(240);
+    expect(getMusicPlaybackEndSeconds(241.2)).toBe(240);
+  });
+
+  test("preserva músicas com duração igual ou inferior a quatro minutos", () => {
+    expect(getMusicPlaybackEndSeconds(210)).toBe(210);
+    expect(getMusicPlaybackEndSeconds(240)).toBe(240);
+  });
+
+  test("começa o fade-out 1,5 segundo antes do limite", () => {
+    expect(MUSIC_END_FADE_MS).toBe(1500);
+    expect(getMusicFadeStartSeconds(300)).toBe(238.5);
+    expect(getMusicEndFadeProgress(238.49, 300)).toBe(0);
+    expect(getMusicEndFadeProgress(238.5, 300)).toBe(0);
+    expect(getMusicEndFadeProgress(239.25, 300)).toBe(0.5);
+    expect(getMusicEndFadeProgress(240, 300)).toBe(1);
+    expect(getMusicEndFadeProgress(241, 300)).toBe(1);
+  });
+
+  test("aplica o mesmo fade de 1,5 segundo ao final de músicas mais curtas", () => {
+    expect(getMusicFadeStartSeconds(180)).toBe(178.5);
+    expect(getMusicEndFadeProgress(179.25, 180)).toBe(0.5);
+    expect(getMusicEndFadeProgress(180, 180)).toBe(1);
+  });
+
+  test("protege contra durações e posições inválidas", () => {
+    expect(getMusicPlaybackEndSeconds(Number.NaN)).toBeNull();
+    expect(getMusicFadeStartSeconds(0)).toBeNull();
+    expect(getMusicEndFadeProgress(Number.NaN, 240)).toBe(0);
+  });
+});
+
+describe("anúncio: fundo musical e transição para a próxima faixa", () => {
+  test("mantém o fundo por seis segundos após o fade-in chegar ao volume de música", () => {
+    expect(BACKGROUND_FADE_IN_MS).toBe(1500);
     expect(BACKGROUND_TAIL_MS).toBe(6000);
     expect(hasBackgroundTailElapsed(0)).toBe(false);
     expect(hasBackgroundTailElapsed(5999)).toBe(false);
     expect(hasBackgroundTailElapsed(6000)).toBe(true);
   });
 
-  test("usa fade cruzado simultâneo de 1,5 segundo", () => {
+  test("ajusta o fundo durante o anúncio sem ultrapassar o limite de volume", () => {
+    expect(BACKGROUND_AD_MAX_VOLUME).toBe(0.14);
+    expect(getBackgroundBedVolume(0.8, 0.8)).toBeCloseTo(0.096);
+    expect(getBackgroundBedVolume(1, 1)).toBeCloseTo(0.12);
+    expect(getBackgroundBedVolume(0.5, 0.3)).toBeCloseTo(0.06);
+    expect(getBackgroundBedVolume(0, 1)).toBe(0);
+  });
+
+  test("usa fade de 1,5 segundo para voltar o fundo ao volume normal", () => {
+    expect(getAudioFadeProgress(0, BACKGROUND_FADE_IN_MS)).toBe(0);
+    expect(getAudioFadeProgress(750, BACKGROUND_FADE_IN_MS)).toBe(0.5);
+    expect(getAudioFadeProgress(1500, BACKGROUND_FADE_IN_MS)).toBe(1);
+  });
+
+  test("usa fade cruzado simultâneo de 1,5 segundo para a próxima faixa", () => {
     expect(BACKGROUND_CROSSFADE_MS).toBe(1500);
     expect(getAudioCrossfadeProgress(0)).toBe(0);
     expect(getAudioCrossfadeProgress(750)).toBe(0.5);
@@ -24,6 +83,8 @@ describe("anúncio: transição do fundo para a próxima faixa", () => {
   test("protege contra valores inválidos e negativos", () => {
     expect(getAudioCrossfadeProgress(-1)).toBe(0);
     expect(getAudioCrossfadeProgress(Number.NaN)).toBe(0);
+    expect(getAudioFadeProgress(500, 0)).toBe(0);
     expect(hasBackgroundTailElapsed(Number.NaN)).toBe(false);
+    expect(getBackgroundBedVolume(Number.NaN, Number.NaN)).toBe(0);
   });
 });
