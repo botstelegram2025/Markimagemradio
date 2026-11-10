@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Users, UserPlus, Wallet, Megaphone, Library, Inbox, AlertTriangle, CheckCircle2, XCircle, Clock, Radio, Music2 } from "lucide-react";
 import { PageHeader, StatCard, Panel, Loading, StatusBadge } from "@/components/common";
@@ -19,12 +19,14 @@ const Service = ({ ok, label }) => (
 export default function Dashboard() {
   const [d, setD] = useState(null);
   const [dashboardError, setDashboardError] = useState(false);
+  const [dashboardWarning, setDashboardWarning] = useState(false);
   const [live, setLive] = useState({ clients: [], online: 0, users_online_total: 0, updated_at: null });
   const [liveError, setLiveError] = useState(false);
   const { user } = useAuth();
 
-  const loadDashboard = () => {
+  const loadDashboard = useCallback(() => {
     setDashboardError(false);
+    setDashboardWarning(false);
     api.get("/admin/dashboard")
       .then((r) => {
         const issues = dashboardPayloadIssues(r.data);
@@ -35,6 +37,7 @@ export default function Dashboard() {
               ? Object.keys(r.data)
               : [],
           });
+          setDashboardWarning(true);
         }
         setD(normalizeDashboard(r.data));
       })
@@ -43,11 +46,11 @@ export default function Dashboard() {
         setDashboardError(true);
         setD(normalizeDashboard({}));
       });
-  };
+  }, []);
 
   useEffect(() => {
     loadDashboard();
-  }, []);
+  }, [loadDashboard]);
 
   useEffect(() => {
     let active = true;
@@ -76,9 +79,13 @@ export default function Dashboard() {
   return (
     <div className="space-y-8">
       <PageHeader title="Dashboard" subtitle={`Bem-vindo, ${user?.name || "equipe"}. Visão geral da operação MarkImagem Rádio Web.`} />
-      {dashboardError && (
-        <Panel title="Não foi possível atualizar os indicadores">
-          <p className="text-sm text-slate-400">O painel foi aberto com valores seguros, mas a consulta ao servidor falhou.</p>
+      {(dashboardError || dashboardWarning) && (
+        <Panel title={dashboardError ? "Não foi possível carregar os indicadores" : "Alguns indicadores vieram incompletos"}>
+          <p className="text-sm text-slate-400">
+            {dashboardError
+              ? "O painel está aberto com valores seguros, mas a consulta ao servidor falhou."
+              : "O painel está aberto, mas o servidor não enviou todos os campos esperados. Os indicadores ausentes aparecem como zero até a próxima atualização."}
+          </p>
           <button type="button" onClick={loadDashboard} className="mt-3 rounded-full bg-primary px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
             Tentar novamente
           </button>
