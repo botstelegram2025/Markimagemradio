@@ -75,6 +75,22 @@ jobs:
           CI: "true"
         run: yarn build
 
+      - name: Empacotar release validada
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp frontend/src/context/RadioContext.jsx release/
+          cp frontend/src/context/audioTransition.js release/
+          tar -czf release/build.tar.gz -C frontend build
+
+      - name: Disponibilizar pacote para o deploy autorizado
+        uses: actions/upload-artifact@v4
+        with:
+          name: markimagem-radio-release
+          path: release/*
+          if-no-files-found: error
+          retention-days: 1
+
   preflight:
     name: Testar acesso à VPS sem publicar
     if: github.event_name == 'workflow_dispatch'
@@ -121,11 +137,11 @@ jobs:
           ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$SSH_USER@$SSH_HOST" '
             set -eu
 
-            echo "[1/5] Verificando diretório da aplicação..."
-            if test -d /opt/markimagemradio-novo/frontend/node_modules; then
-              echo "OK: frontend e dependências encontrados."
+            echo "[1/5] Verificando diretório e repositório da aplicação..."
+            if test -d /opt/markimagemradio-novo/frontend && test -d /opt/markimagemradio-novo/.git; then
+              echo "OK: diretório do frontend e repositório encontrados."
             else
-              echo "FALHA: /opt/markimagemradio-novo/frontend/node_modules não existe."
+              echo "FALHA: diretório /opt/markimagemradio-novo/frontend ou repositório Git ausente."
               exit 11
             fi
 
@@ -135,6 +151,12 @@ jobs:
             else
               echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
               exit 12
+            fi
+            if grep -q 'DEPLOY_EXECUTOR_VERSION="ci-build-artifact-20261110"' /usr/local/sbin/markimagemradio-deploy; then
+              echo "OK: executor atualizado para receber o build pronto do GitHub Actions."
+            else
+              echo "FALHA: executor antigo detectado. Reexecute o instalador atualizado uma vez na VPS."
+              exit 17
             fi
 
             echo "[3/5] Verificando autorização sudo sem executar publicação..."
@@ -180,6 +202,12 @@ jobs:
       - name: Baixar versão aprovada da main
         uses: actions/checkout@v4
 
+      - name: Baixar pacote validado pelo CI
+        uses: actions/download-artifact@v4
+        with:
+          name: markimagem-radio-release
+          path: release
+
       - name: Validar segredos de publicação
         shell: bash
         env:
@@ -221,8 +249,9 @@ jobs:
           REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
           ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "install -d -m 700 '$REMOTE_DIR'"
           scp -P "$PORT" \
-            frontend/src/context/RadioContext.jsx \
-            frontend/src/context/audioTransition.js \
+            release/RadioContext.jsx \
+            release/audioTransition.js \
+            release/build.tar.gz \
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
       - name: Executar publicação com backup e rollback

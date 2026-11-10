@@ -8,7 +8,7 @@ APP="/opt/markimagemradio-novo"
 DEPLOY_USER="markimagem-deploy"
 KEY_DIR="/home/$DEPLOY_USER/.ssh"
 KEY_FILE="$KEY_DIR/github_actions_ed25519"
-EXPECTED_DEPLOY_SCRIPT_BLOB="c672db23f1daa7ade6d272a8226249c000f77fc8"
+EXPECTED_DEPLOY_SCRIPT_BLOB="339fd1e62d6eb5658666ef6b94ec0b1aa4623554"
 GIT_DEPLOY_KEY="/root/.ssh/markimagemradio_deploy"
 
 test "$(id -u)" -eq 0 || {
@@ -16,8 +16,9 @@ test "$(id -u)" -eq 0 || {
   exit 1
 }
 
-test -d "$APP/frontend/node_modules"
+test -d "$APP/frontend"
 test -d "$APP/.git"
+test -s "$APP/frontend/build/index.html"
 
 echo "=== Criando usuário restrito de publicação ==="
 if ! id "$DEPLOY_USER" >/dev/null 2>&1; then

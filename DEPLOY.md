@@ -3,12 +3,12 @@
 ## Fluxo normal
 
 1. Abrir um Pull Request para `main`.
-2. Aguardar o workflow **MarkImagem Rádio - CI e publicação controlada** concluir todos os testes.
+2. Aguardar o workflow **MarkImagem Rádio - CI e publicação controlada** concluir os testes, executar o build e empacotar a versão.
 3. Revisar e integrar o Pull Request na `main`.
-4. Na primeira configuração, instalar o acesso SSH restrito na VPS uma única vez e cadastrar os cinco secrets descritos abaixo.
-5. Abrir **Actions → MarkImagem Rádio - CI e publicação controlada → Run workflow**, selecionar `main` e deixar a autorização de produção desmarcada. Essa execução roda os testes e o preflight remoto: valida a chave SSH, o executor restrito, as permissões e o estado dos três serviços, sem publicar, reiniciar ou alterar a rádio.
+4. Na primeira configuração (ou quando o executor de deploy for atualizado), instalar/atualizar o acesso SSH restrito na VPS uma única vez e cadastrar os cinco secrets.
+5. Abrir **Actions → MarkImagem Rádio - CI e publicação controlada → Run workflow**, selecionar `main` e deixar a autorização de produção desmarcada. Essa execução valida a chave SSH, o executor restrito, as permissões e os serviços, sem publicar, reiniciar ou alterar a rádio.
 6. Somente depois de o preflight concluir com sucesso, abrir novamente **Run workflow**, selecionar `main` e marcar **Autorizo publicar esta versão na rádio em produção**.
-7. O workflow repete os testes e publica apenas os dois arquivos da transição e o build do frontend. Faz backup, verifica HTTP e serviços e executa rollback se algo falhar.
+7. O workflow repete os testes, baixa o pacote produzido pelo CI e envia somente os dois arquivos de áudio e o build pré-compilado. A VPS não precisa instalar Node/Yarn nem manter `frontend/node_modules`. O executor faz backup, instala o build e os arquivos aprovados, verifica HTTP e serviços e executa rollback se algo falhar.
 
 A publicação de produção é manual e explícita. Um push ou merge na `main` nunca publica a rádio automaticamente. Com a autorização desmarcada, o workflow apenas verifica a conexão e a instalação.
 
@@ -17,16 +17,16 @@ A publicação de produção é manual e explícita. Um push ou merge na `main` 
 O workflow usa estes secrets do repositório:
 
 - `MARKIMAGEM_RADIO_HOST`: IP ou hostname da VPS.
-- `MARKIMAGEM_RADIO_USER`: usuário SSH com permissão para atualizar o frontend e reiniciar somente o serviço dele.
+- `MARKIMAGEM_RADIO_USER`: usuário SSH restrito `markimagem-deploy`.
 - `MARKIMAGEM_RADIO_SSH_PORT`: porta SSH (normalmente `22`).
-- `MARKIMAGEM_RADIO_SSH_PRIVATE_KEY`: chave privada dedicada ao usuário `markimagem-deploy` gerada pelo instalador.
+- `MARKIMAGEM_RADIO_SSH_PRIVATE_KEY`: chave privada dedicada gerada pelo instalador.
 - `MARKIMAGEM_RADIO_KNOWN_HOSTS`: linha da chave de host do servidor para fixar sua identidade SSH.
 
 Configure em **Settings → Secrets and variables → Actions → New repository secret**. Nunca grave chaves privadas no Git, nos logs ou em issues.
 
-### Instalação única do acesso SSH
+### Instalação/atualização do acesso SSH restrito
 
-Depois que o PR desta automação estiver integrado, execute uma única vez, no terminal da VPS como root:
+Depois que as alterações de deploy estiverem integradas, execute como root na VPS:
 
 ```bash
 cd /opt/markimagemradio-novo || exit 1
@@ -35,11 +35,16 @@ git fetch github-private main
 git show FETCH_HEAD:scripts/bootstrap-github-deploy.sh | bash -s -- 189.91.43.24 22
 ```
 
-O instalador cria o usuário restrito `markimagem-deploy`, gera uma chave exclusiva, fixa a chave de host SSH e libera somente o executor de publicação. Ele mostra a chave privada apenas no seu terminal para que você a cadastre como secret; não a envie neste chat nem a grave no Git.
+Se já houver sido instalado anteriormente, o script reutiliza a chave `/home/markimagem-deploy/.ssh/github_actions_ed25519`, mantém a mesma identidade SSH e atualiza apenas o executor fixo e a regra sudoers. Os secrets já cadastrados permanecem válidos; confirme que a chave privada exibida continua igual antes de alterar qualquer secret.
 
-O executor roda como root por meio de uma única regra sudoers restrita ao script fixo `/usr/local/sbin/markimagemradio-deploy`. O usuário SSH não recebe shell root. O executor só aceita os hashes dos dois arquivos aprovados e só altera os arquivos de áudio e o build do frontend.
+O instalador cria/atualiza o usuário restrito `markimagem-deploy`, fixa a chave de host SSH e libera somente o executor de publicação. O executor roda como root por meio de uma regra sudoers limitada ao script fixo `/usr/local/sbin/markimagemradio-deploy`. O usuário SSH não recebe login root.
 
-O usuário de publicação não reinicia o backend nem o Liquidsoap.
+O deploy só altera:
+- `frontend/src/context/RadioContext.jsx`
+- `frontend/src/context/audioTransition.js`
+- `frontend/build`
+
+O backend e o Liquidsoap não são reiniciados. O build é produzido e validado no GitHub Actions; a VPS não precisa de `node_modules`.
 
 ## Política de segurança
 
