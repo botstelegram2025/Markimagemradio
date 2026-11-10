@@ -1,7 +1,9 @@
 import axios from "axios";
+import { buildApiBaseUrl, buildFileUrl, buildMediaUrl, normalizeBackendOrigin } from "./apiConfig";
 
-export const BACKEND = process.env.REACT_APP_BACKEND_URL;
-export const api = axios.create({ baseURL: `${BACKEND}/api`, withCredentials: true });
+export const BACKEND = normalizeBackendOrigin(process.env.REACT_APP_BACKEND_URL);
+export const API_BASE_URL = buildApiBaseUrl(BACKEND);
+export const api = axios.create({ baseURL: API_BASE_URL, withCredentials: true });
 
 let refreshing = null;
 api.interceptors.response.use(
@@ -33,8 +35,8 @@ export function errMsg(e, fallback = "Algo deu errado. Tente novamente.") {
   return String(d);
 }
 
-export const mediaUrl = (u) => (u ? `${BACKEND}${u}` : null);
-export const fileUrl = (id) => (id ? `${BACKEND}/api/media/${id}` : null);
+export const mediaUrl = (u) => buildMediaUrl(BACKEND, u);
+export const fileUrl = (id) => buildFileUrl(BACKEND, id);
 
 export async function downloadFile(path, filename) {
   const r = await api.get(path, { responseType: "blob" });
