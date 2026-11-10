@@ -34,6 +34,20 @@ export function unwrapApiPayload(payload, maxDepth = 6) {
   return current;
 }
 
+function keyedCollection(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const values = Object.values(value);
+  if (values.length === 0) return [];
+  return values.every((item) =>
+    Array.isArray(item) || (item && typeof item === "object" && !Array.isArray(item))
+  ) ? values : null;
+}
+
+function collectionValue(value) {
+  if (Array.isArray(value)) return value;
+  return keyedCollection(value);
+}
+
 export function extractApiList(payload, preferredKeys = [], allowGenericFallback = true) {
   const keys = [...new Set([...preferredKeys, ...LIST_KEYS, ...WRAPPER_KEYS])];
   const visited = new Set();
@@ -44,11 +58,12 @@ export function extractApiList(payload, preferredKeys = [], allowGenericFallback
     visited.add(value);
 
     for (const key of keys) {
-      if (Array.isArray(value[key])) return value[key];
+      const collection = collectionValue(value[key]);
+      if (collection !== null) return collection;
     }
     for (const key of keys) {
       const nested = visit(value[key], depth + 1);
-      if (nested) return nested;
+      if (nested !== null) return nested;
     }
     return null;
   };
@@ -56,7 +71,7 @@ export function extractApiList(payload, preferredKeys = [], allowGenericFallback
   const preferred = preferredKeys.length
     ? visitPreferred(payload, preferredKeys, 0, new Set())
     : null;
-  return preferred || (allowGenericFallback ? visit(payload, 0) : null) || [];
+  return preferred !== null ? preferred : (allowGenericFallback ? visit(payload, 0) : null) || [];
 }
 
 function visitPreferred(value, preferredKeys, depth, visited) {
@@ -64,11 +79,12 @@ function visitPreferred(value, preferredKeys, depth, visited) {
   if (!value || typeof value !== "object" || depth > 6 || visited.has(value)) return null;
   visited.add(value);
   for (const key of preferredKeys) {
-    if (Array.isArray(value[key])) return value[key];
+    const collection = collectionValue(value[key]);
+    if (collection !== null) return collection;
   }
   for (const key of WRAPPER_KEYS) {
     const found = visitPreferred(value[key], preferredKeys, depth + 1, visited);
-    if (found) return found;
+    if (found !== null) return found;
   }
   return null;
 }
@@ -77,7 +93,7 @@ export function hasApiList(payload, preferredKeys = []) {
   if (Array.isArray(payload)) return true;
   if (!payload || typeof payload !== "object") return false;
   for (const key of preferredKeys) {
-    if (Array.isArray(payload[key])) return true;
+    if (collectionValue(payload[key]) !== null) return true;
   }
   for (const key of WRAPPER_KEYS) {
     if (hasApiList(payload[key], preferredKeys)) return true;
