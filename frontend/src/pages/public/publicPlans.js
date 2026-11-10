@@ -1,15 +1,7 @@
-export function normalizePublicPlans(payload) {
-  const rows = Array.isArray(payload)
-    ? payload
-    : Array.isArray(payload?.plans)
-      ? payload.plans
-      : Array.isArray(payload?.items)
-        ? payload.items
-        : Array.isArray(payload?.data)
-          ? payload.data
-          : [];
+import { extractApiList } from "@/lib/apiResponse";
 
-  return rows
+export function normalizePublicPlans(payload) {
+  return extractApiList(payload, ["plans", "items", "results", "rows"])
     .filter((plan) => plan && typeof plan === "object" && !Array.isArray(plan))
     .map((plan) => ({
       ...plan,
