@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/AppShell";
 import { api } from "@/lib/api";
 import { brl } from "@/lib/format";
+import { normalizePublicPlans } from "./publicPlans";
 import { useAuth, homeFor } from "@/context/AuthContext";
 
 const FEATURES = [
@@ -41,7 +42,21 @@ export default function Landing() {
   const [plans, setPlans] = useState([]);
   const { user } = useAuth();
   useEffect(() => {
-    api.get("/plans").then((r) => setPlans(r.data)).catch(() => {});
+    api.get("/plans")
+      .then((r) => {
+        const normalized = normalizePublicPlans(r.data);
+        if (!Array.isArray(r.data)) {
+          console.error("A API /plans retornou um formato inesperado.", {
+            type: typeof r.data,
+            keys: r.data && typeof r.data === "object" ? Object.keys(r.data) : [],
+          });
+        }
+        setPlans(normalized);
+      })
+      .catch((error) => {
+        console.error("Não foi possível carregar os planos públicos.", error);
+        setPlans([]);
+      });
   }, []);
   return (
     <div className="min-h-screen">
