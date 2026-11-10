@@ -30,6 +30,29 @@ describe("extractApiList", () => {
     expect(extractApiList(payload, ["clients", "businesses"])).toEqual([{ id: "c1" }]);
   });
 
+  test("converte coleções indexadas por ID em listas", () => {
+    const payload = {
+      data: {
+        result: {
+          clients: {
+            c1: { id: "c1", name: "Mercado A" },
+            c2: { id: "c2", name: "Mercado B" },
+          },
+        },
+      },
+    };
+    expect(extractApiList(payload, ["clients"])).toEqual([
+      { id: "c1", name: "Mercado A" },
+      { id: "c2", name: "Mercado B" },
+    ]);
+    expect(hasApiList(payload, ["clients"])).toBe(true);
+  });
+
+  test("não confunde envelopes de resposta com coleções indexadas", () => {
+    const payload = { data: { result: { clients: [{ id: "c1" }] } } };
+    expect(extractApiList(payload, ["clients"])).toEqual([{ id: "c1" }]);
+  });
+
   test("retorna lista vazia quando nenhum formato contém lista", () => {
     expect(extractApiList({ detail: "Formato inesperado" }, ["clients"])).toEqual([]);
   });
@@ -80,6 +103,24 @@ describe("normalizeReportPayload", () => {
     expect(normalizeReportPayload({ rows: [["A", "B"]] })).toEqual({
       columns: ["Coluna 1", "Coluna 2"],
       rows: [["A", "B"]],
+    });
+  });
+
+  test("converte linhas de relatório indexadas em objetos", () => {
+    expect(normalizeReportPayload({
+      result: {
+        columns: ["Cliente", "Status"],
+        rows: {
+          row1: ["Mercado A", "ativa"],
+          row2: ["Mercado B", "inadimplente"],
+        },
+      },
+    })).toEqual({
+      columns: ["Cliente", "Status"],
+      rows: [
+        ["Mercado A", "ativa"],
+        ["Mercado B", "inadimplente"],
+      ],
     });
   });
 
