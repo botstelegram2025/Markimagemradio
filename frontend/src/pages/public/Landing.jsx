@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Logo } from "@/components/AppShell";
 import { api } from "@/lib/api";
 import { brl } from "@/lib/format";
+import { normalizePublicPlans } from "./publicPlans";
 import { useAuth, homeFor } from "@/context/AuthContext";
 
 const FEATURES = [
@@ -13,25 +14,6 @@ const FEATURES = [
   [CalendarClock, "Validade automática", "Oferta venceu, saiu do ar. Nada de promoção antiga tocando por engano."],
   [Mic, "Você pede, nós produzimos", "Solicite novos anúncios e atualizações direto pelo painel."],
 ];
-
-function normalizePublicPlans(payload) {
-  const rows = Array.isArray(payload)
-    ? payload
-    : Array.isArray(payload?.plans)
-      ? payload.plans
-      : Array.isArray(payload?.items)
-        ? payload.items
-        : Array.isArray(payload?.data)
-          ? payload.data
-          : [];
-
-  return rows
-    .filter((plan) => plan && typeof plan === "object" && !Array.isArray(plan))
-    .map((plan) => ({
-      ...plan,
-      features: Array.isArray(plan.features) ? plan.features : [],
-    }));
-}
 
 function PlanCard({ p, i }) {
   const price = p.promo_price || p.price;
@@ -61,8 +43,20 @@ export default function Landing() {
   const { user } = useAuth();
   useEffect(() => {
     api.get("/plans")
-      .then((r) => setPlans(normalizePublicPlans(r.data)))
-      .catch(() => setPlans([]));
+      .then((r) => {
+        const normalized = normalizePublicPlans(r.data);
+        if (!Array.isArray(r.data)) {
+          console.error("A API /plans retornou um formato inesperado.", {
+            type: typeof r.data,
+            keys: r.data && typeof r.data === "object" ? Object.keys(r.data) : [],
+          });
+        }
+        setPlans(normalized);
+      })
+      .catch((error) => {
+        console.error("Não foi possível carregar os planos públicos.", error);
+        setPlans([]);
+      });
   }, []);
   return (
     <div className="min-h-screen">
