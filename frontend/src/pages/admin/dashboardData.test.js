@@ -35,6 +35,7 @@ describe("normalizeDashboard", () => {
       },
       expiring_ads: [{ id: "a1" }],
       recent_activity: [{ id: "l1" }],
+      playlist: null,
       tracks_total: 20,
       tracks_active: 18,
       requests_pending: 2,
