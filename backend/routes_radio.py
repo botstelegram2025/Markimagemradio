@@ -1,4 +1,5 @@
 import asyncio
+import logging
 import shutil
 import subprocess
 import tempfile
@@ -16,6 +17,7 @@ from core import (db, now, now_iso, new_id, local_now, get_current_user, require
                   ROLE_SUPER, AD_PLAYABLE, read_file, subscription_access, ad_is_eligible, audit, log_error)
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 P = {"_id": 0}
 DEFAULT_RULES = {
     "ads_paused": False,
@@ -84,7 +86,7 @@ def select_next_ad(state, ads):
     state["ad_queue"] = queue
     return by_id[selected_id]
 
-async def next_track(state, rules, dt, business_id):
+async def next_track(state, rules, dt, business_id, allow_recent_fallback=False):
     pl = await db.playlists.find_one({"active": True}, P)
     if not pl or not pl.get("items"):
         return None, state
@@ -140,7 +142,10 @@ async def next_track(state, rules, dt, business_id):
     if not queue and active_ids:
         queue = shuffled_track_ids(active_ids)
 
-    track = take_next_eligible_track(queue, tracks, recent_ids, genres)
+    track = take_next_eligible_track(
+        queue, tracks, recent_ids, genres,
+        allow_recent_fallback=allow_recent_fallback,
+    )
     state["music_queue"] = queue
     if track:
         state["pos"] = (items.index(track["id"]) + 1) % n
@@ -170,7 +175,7 @@ async def next_background_music(state):
     }
 
 
-async def advance(business_id):
+async def advance(business_id, allow_recent_fallback=False):
     dt = local_now()
     rules = await get_rules(business_id)
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
@@ -196,7 +201,10 @@ async def advance(business_id):
             state["songs_since_break"] = 0
 
     if not item:
-        track, state = await next_track(state, rules, dt, business_id)
+        track, state = await next_track(
+            state, rules, dt, business_id,
+            allow_recent_fallback=allow_recent_fallback,
+        )
         if track:
             item = ("music", track)
             state["songs_since_break"] = 1
@@ -298,8 +306,8 @@ async def radio_status(business_id: str | None = None, user=Depends(get_current_
 
 
 # ---------------- one live timeline per public station ----------------
-PUBLIC_STREAM_CHUNK_SECONDS = 0.25
-PUBLIC_STREAM_QUEUE_CHUNKS = 64
+PUBLIC_STREAM_CHUNK_SECONDS = 1.0
+PUBLIC_STREAM_QUEUE_CHUNKS = 48
 PUBLIC_RADIO_BROADCASTERS = {}
 
 
@@ -488,16 +496,20 @@ def build_station_crossfade_filter(background_offset: float, music_duration: flo
     )
 
 
-def render_station_audio(inputs, input_options, filter_graph, duration_seconds, timeout=120):
+def render_station_audio(inputs, input_options, filter_graph, duration_seconds, timeout=45):
     """Render an MP3 segment with FFmpeg; return None if rendering is unavailable."""
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg or not inputs or any(not data for data in inputs):
+    if not ffmpeg:
+        logger.warning("FFmpeg ausente; aplicando fallback de áudio sem processamento.")
+        return None
+    if not inputs or any(not data for data in inputs):
+        logger.warning("Renderização de áudio ignorada: entrada vazia.")
         return None
 
     with tempfile.TemporaryDirectory(prefix="markimagem-radio-mix-") as temp_dir:
         root = Path(temp_dir)
         output_path = root / "rendered.mp3"
-        command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-filter_complex_threads", "1", "-y"]
         for index, audio_data in enumerate(inputs):
             input_path = root / f"input-{index}.audio"
             input_path.write_bytes(audio_data)
@@ -526,16 +538,28 @@ def render_station_audio(inputs, input_options, filter_graph, duration_seconds, 
             )
             if result.returncode == 0 and output_path.is_file():
                 rendered = output_path.read_bytes()
-                return rendered or None
-        except (OSError, subprocess.SubprocessError):
-            pass
+                if rendered:
+                    return rendered
+            detail = (result.stderr or result.stdout or "").strip()
+            logger.warning(
+                "FFmpeg não concluiu a mixagem (código %s, limite %.1fs): %s",
+                result.returncode,
+                timeout,
+                detail[-1500:],
+            )
+        except subprocess.TimeoutExpired:
+            logger.warning(
+                "FFmpeg excedeu o limite de %.1fs; a rádio seguirá com áudio de contingência.",
+                timeout,
+            )
+        except OSError as exc:
+            logger.warning("Não foi possível executar FFmpeg: %s", exc)
     return None
-
 
 def render_station_music(audio_data: bytes, duration_seconds: float):
     duration = max(0.1, min(float(duration_seconds), RADIO_MUSIC_CUTOFF_SECONDS))
     return render_station_audio(
-        [audio_data], [[]], build_station_music_filter(duration), duration
+        [audio_data], [[]], build_station_music_filter(duration), duration, timeout=30
     )
 
 
@@ -546,6 +570,7 @@ def render_station_ad_with_background(voice_data: bytes, background_data: bytes,
         [[], ["-stream_loop", "-1"]],
         build_station_ad_mix_filter(duration),
         duration,
+        timeout=20,
     )
 
 
@@ -556,6 +581,7 @@ def render_station_background_tail(background_data: bytes, offset_seconds: float
         [["-stream_loop", "-1"]],
         build_station_background_tail_filter(offset_seconds),
         duration,
+        timeout=10,
     )
 
 
@@ -573,6 +599,7 @@ def render_station_music_crossfade(
         [["-stream_loop", "-1"], []],
         build_station_crossfade_filter(background_offset, duration),
         duration,
+        timeout=20,
     )
 
 
@@ -677,7 +704,7 @@ class PublicRadioBroadcaster:
                 try:
                     await resolve_radio_business(self.business_id)
                     # Only this station-wide task advances the shared programming cursor.
-                    item = await advance(self.business_id)
+                    item = await advance(self.business_id, allow_recent_fallback=True)
                     if not item:
                         await asyncio.sleep(5)
                         continue
@@ -719,18 +746,35 @@ class PublicRadioBroadcaster:
                             )
                             if mixed:
                                 audio_data = mixed
-                                tail_audio = await asyncio.to_thread(
-                                    render_station_background_tail,
-                                    background_data,
-                                    duration,
+                            else:
+                                logger.warning(
+                                    "%s: mixagem do anúncio falhou; locução será preservada sem fundo.",
+                                    self.business_id,
+                                )
+
+                            # O pós-anúncio é renderizado independentemente da mixagem
+                            # da voz. Assim, uma falha no mix não elimina a transição.
+                            tail_audio = await asyncio.to_thread(
+                                render_station_background_tail,
+                                background_data,
+                                duration,
+                            )
+                            if not tail_audio:
+                                logger.warning(
+                                    "%s: cauda do fundo não foi renderizada; será tentado crossfade direto.",
+                                    self.business_id,
                                 )
 
                         await self.broadcast_audio(audio_data)
                         if tail_audio:
                             await self.broadcast_audio(tail_audio)
+                        if background_data:
                             pending_background = {
                                 "audio": background_data,
-                                "offset": duration + RADIO_BACKGROUND_FADE_IN_SECONDS + RADIO_BACKGROUND_TAIL_SECONDS,
+                                "offset": duration + (
+                                    RADIO_BACKGROUND_FADE_IN_SECONDS + RADIO_BACKGROUND_TAIL_SECONDS
+                                    if tail_audio else 0.0
+                                ),
                             }
                         else:
                             pending_background = None
