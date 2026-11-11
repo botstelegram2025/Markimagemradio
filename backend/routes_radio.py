@@ -199,9 +199,13 @@ def should_insert_radio_jingle(songs_since_break, ads_available, enabled, alread
     )
 
 
-async def next_radio_jingle(state):
+async def preview_next_radio_jingle(state):
     rows = await db.radio_jingles.find({"status": "ativa"}, P).to_list(500)
-    selected = choose_background_track(rows, state.get("last_jingle_id"))
+    return choose_background_track(rows, state.get("last_jingle_id"))
+
+
+async def next_radio_jingle(state):
+    selected = await preview_next_radio_jingle(state)
     if not selected:
         return None
 
@@ -670,6 +674,7 @@ class PublicRadioBroadcaster:
         self.lock = asyncio.Lock()
         self.stopped = False
         self.prefetch_task = None
+        self.prefetched_sequence = None
 
     async def subscribe(self):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -702,14 +707,15 @@ class PublicRadioBroadcaster:
                     pass
 
     async def prefetch_next_ad_audio(self):
-        """Prepara o próximo anúncio e seu fundo enquanto a música ainda está tocando."""
+        """Prepara vinheta, locução e fundo musical durante a música atual."""
         try:
             rules = await get_rules(self.business_id)
             if rules.get("ads_paused"):
                 return None
 
             state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
-            if int(state.get("songs_since_break", 0) or 0) < 1:
+            songs_since_break = int(state.get("songs_since_break", 0) or 0)
+            if songs_since_break < 1:
                 return None
 
             ads = await eligible_ads(self.business_id, local_now())
@@ -717,9 +723,36 @@ class PublicRadioBroadcaster:
             if not ad:
                 return None
 
-            voice_id = ad.get("audio_file_id")
+            prepared = {
+                "ad_id": ad["id"],
+                "background_id": None,
+                "audio_data": None,
+                "jingle_id": None,
+                "jingle_audio_data": None,
+            }
+
+            if should_insert_radio_jingle(
+                songs_since_break,
+                bool(ads),
+                await radio_jingles_enabled(),
+                state.get("jingle_inserted_for_break", False),
+            ):
+                selected_jingle = await preview_next_radio_jingle(state)
+                if selected_jingle:
+                    jingle_doc = await db.files.find_one(
+                        {"id": selected_jingle.get("file_id"), "is_deleted": False}, P
+                    )
+                    if (
+                        jingle_doc
+                        and jingle_doc.get("kind") == "radio_jingle"
+                        and await public_file_is_playable(jingle_doc, self.business_id)
+                    ):
+                        jingle_data, _jingle_type = await read_file(jingle_doc)
+                        prepared["jingle_id"] = selected_jingle["id"]
+                        prepared["jingle_audio_data"] = jingle_data
+
             voice_doc = await db.files.find_one(
-                {"id": voice_id, "is_deleted": False}, P
+                {"id": ad.get("audio_file_id"), "is_deleted": False}, P
             )
             if (
                 not voice_doc
@@ -727,11 +760,10 @@ class PublicRadioBroadcaster:
                 or (voice_doc.get("business_id") and voice_doc.get("business_id") != self.business_id)
                 or not await public_file_is_playable(voice_doc, self.business_id)
             ):
-                return None
+                return prepared
 
             voice_data, _content_type = await read_file(voice_doc)
             prepared_audio = voice_data
-            background_id = None
 
             if ad.get("background_music_enabled", True):
                 rows = await db.radio_background_music.find(
@@ -741,7 +773,7 @@ class PublicRadioBroadcaster:
                     rows, state.get("last_background_music_id")
                 )
                 if selected_background:
-                    background_id = selected_background["id"]
+                    prepared["background_id"] = selected_background["id"]
                     background_doc = await db.files.find_one(
                         {"id": selected_background.get("file_id"), "is_deleted": False}, P
                     )
@@ -756,11 +788,8 @@ class PublicRadioBroadcaster:
                             mix_public_ad_background, voice_data, background_data
                         )
 
-            return {
-                "ad_id": ad["id"],
-                "background_id": background_id,
-                "audio_data": prepared_audio,
-            }
+            prepared["audio_data"] = prepared_audio
+            return prepared
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -772,7 +801,8 @@ class PublicRadioBroadcaster:
             return None
 
     async def load_item_audio(self, item):
-        if item.get("type") == "ad" and self.prefetch_task is not None:
+        prepared = self.prefetched_sequence
+        if item.get("type") in ("jingle", "ad") and prepared is None and self.prefetch_task is not None:
             task = self.prefetch_task
             self.prefetch_task = None
             try:
@@ -781,7 +811,18 @@ class PublicRadioBroadcaster:
                 raise
             except Exception:
                 prepared = None
+            self.prefetched_sequence = prepared
 
+        prepared = self.prefetched_sequence
+        if item.get("type") == "jingle":
+            if (
+                prepared
+                and prepared.get("jingle_id") == item.get("id")
+                and prepared.get("jingle_audio_data")
+            ):
+                return prepared["jingle_audio_data"]
+
+        if item.get("type") == "ad":
             expected_background_id = (item.get("background_music") or {}).get("id")
             if (
                 prepared
@@ -789,7 +830,9 @@ class PublicRadioBroadcaster:
                 and prepared.get("background_id") == expected_background_id
                 and prepared.get("audio_data")
             ):
+                self.prefetched_sequence = None
                 return prepared["audio_data"]
+            self.prefetched_sequence = None
 
         media_id = str(item.get("media_url") or "").rstrip("/").rsplit("/", 1)[-1]
         file_doc = await db.files.find_one({"id": media_id, "is_deleted": False}, P)
@@ -836,8 +879,6 @@ class PublicRadioBroadcaster:
                     if item.get("type") == "music":
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
-                        # The ad and its independent background are prepared in parallel
-                        # with the music, removing FFmpeg work from the music-to-ad boundary.
                         self.prefetch_task = asyncio.create_task(
                             self.prefetch_next_ad_audio()
                         )
@@ -869,11 +910,12 @@ class PublicRadioBroadcaster:
                         f"{self.business_id}: {exc}",
                         business_id=self.business_id,
                     )
-                    await asyncio.sleep(2)
+                    await asyncio.sleep(0.25)
         finally:
             if self.prefetch_task is not None and not self.prefetch_task.done():
                 self.prefetch_task.cancel()
             self.prefetch_task = None
+            self.prefetched_sequence = None
             async with self.lock:
                 if self.task is asyncio.current_task():
                     self.task = None
