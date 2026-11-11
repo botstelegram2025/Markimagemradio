@@ -222,6 +222,7 @@ function JingleLibrary() {
   const [clients, setClients] = useState([]);
   const [selectedBusinessId, setSelectedBusinessId] = useState("");
   const [settings, setSettings] = useState({ enabled: false, interval_songs: 3 });
+  const [settingsLoading, setSettingsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -244,15 +245,20 @@ function JingleLibrary() {
   useEffect(() => {
     if (!selectedBusinessId) {
       setSettings({ enabled: false, interval_songs: 3 });
+      setSettingsLoading(false);
       return;
     }
     let active = true;
+    setSettings({ enabled: false, interval_songs: 3 });
+    setSettingsLoading(true);
     api.get("/admin/radio/jingles/settings", {
       params: { business_id: selectedBusinessId },
     }).then((response) => {
       if (active) setSettings(response.data);
     }).catch((e) => {
       if (active) toast.error(errMsg(e));
+    }).finally(() => {
+      if (active) setSettingsLoading(false);
     });
     return () => { active = false; };
   }, [selectedBusinessId]);
@@ -341,7 +347,7 @@ function JingleLibrary() {
             <NativeSelect
               testid="radio-jingles-interval-select"
               value={String(settings.interval_songs)}
-              disabled={!selectedBusinessId}
+              disabled={!selectedBusinessId || settingsLoading}
               onChange={(value) => saveSettings({ interval_songs: Number(value) })}
             >
               {[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((count) => (
@@ -356,7 +362,7 @@ function JingleLibrary() {
             type="button"
             data-testid="radio-jingles-toggle-btn"
             aria-pressed={Boolean(settings.enabled)}
-            disabled={!selectedBusinessId}
+            disabled={!selectedBusinessId || settingsLoading}
             variant={settings.enabled ? "default" : "secondary"}
             onClick={() => saveSettings({ enabled: !settings.enabled })}
           >
