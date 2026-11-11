@@ -4,12 +4,15 @@ import contextlib
 from pathlib import Path
 import unittest
 
+from music_selection import take_next_eligible_track
+
 
 ROUTES_PATH = Path(__file__).resolve().parents[1] / "routes_radio.py"
 ROUTES_TREE = ast.parse(ROUTES_PATH.read_text(encoding="utf-8"))
 TESTED_DEFINITIONS = {
     "select_next_ad",
     "preview_next_ad",
+    "select_music_track",
     "should_insert_radio_jingle",
     "get_radio_broadcaster",
     "strip_mp3_metadata",
@@ -30,6 +33,7 @@ test_namespace = {
     "PUBLIC_STREAM_CHUNK_SECONDS": 0.25,
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
     "PUBLIC_RADIO_BROADCASTERS": {},
+    "take_next_eligible_track": take_next_eligible_track,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
@@ -44,6 +48,35 @@ should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
 def make_mp3_frame():
     # MPEG-1 Layer III, 128 kbps, 44.1 kHz, no padding: 417 bytes per frame.
     return bytes.fromhex("fffb9064") + bytes(413)
+
+
+class ContinuousMusicFallbackTests(unittest.TestCase):
+    def test_prefers_non_recent_tracks_before_fallback(self):
+        tracks = {
+            "recent": {"id": "recent", "genre": "Pop"},
+            "fresh": {"id": "fresh", "genre": "Rock"},
+        }
+        queue = ["recent", "fresh"]
+        selected = select_music_track(
+            queue, tracks, {"recent"}, allow_recent_fallback=True
+        )
+        self.assertEqual(selected["id"], "fresh")
+        self.assertEqual(queue, ["recent"])
+
+    def test_falls_back_only_when_continuous_mode_is_enabled(self):
+        tracks = {
+            "a": {"id": "a", "genre": "Pop"},
+            "b": {"id": "b", "genre": "Rock"},
+        }
+        queue = ["b", "a"]
+        self.assertIsNone(select_music_track(queue, tracks, {"a", "b"}))
+        self.assertEqual(queue, ["b", "a"])
+
+        selected = select_music_track(
+            queue, tracks, {"a", "b"}, allow_recent_fallback=True
+        )
+        self.assertEqual(selected["id"], "b")
+        self.assertEqual(queue, ["a"])
 
 
 class PublicRadioStreamTests(unittest.TestCase):
