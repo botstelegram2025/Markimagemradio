@@ -208,7 +208,7 @@ jobs:
             echo "--- Últimas mensagens do frontend (inclui reinicializações anteriores) ---"
             journalctl -u markimagemradio-frontend.service -n 35 --no-pager -o short-iso || true
             echo "--- Processos Node e portas escutando ---"
-            ps -eo pid,ppid,stat,etime,args | grep -E '[n]ode|[s]erve' || true
+            ps -eo pid,ppid,stat,etime,args | grep -E "[n]ode|[s]erve" || true
             ss -lntp || true
 
             echo "[7/7] Verificando resposta HTTP local do frontend..."
