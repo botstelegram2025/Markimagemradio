@@ -207,6 +207,33 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audio, b"prepared-ad-with-bed")
         self.assertIsNone(broadcaster.prefetch_task)
 
+    async def test_new_prefetch_replaces_a_stale_cached_sequence(self):
+        broadcaster = PublicRadioBroadcaster("public-token", "business-1")
+        broadcaster.prefetched_sequence = {
+            "ad_id": "old-ad",
+            "jingle_id": "old-jingle",
+            "jingle_audio_data": b"stale-jingle",
+        }
+        task = asyncio.get_running_loop().create_future()
+        task.set_result({
+            "ad_id": "new-ad",
+            "background_id": None,
+            "audio_data": b"new-ad-audio",
+            "jingle_id": "new-jingle",
+            "jingle_audio_data": b"new-jingle-audio",
+        })
+        broadcaster.prefetch_task = task
+
+        audio = await broadcaster.load_item_audio({
+            "type": "jingle",
+            "id": "new-jingle",
+            "media_url": "/api/media/new-jingle-file",
+        })
+
+        self.assertEqual(audio, b"new-jingle-audio")
+        self.assertEqual(broadcaster.prefetched_sequence["ad_id"], "new-ad")
+        self.assertIsNone(broadcaster.prefetch_task)
+
     async def test_prefetched_jingle_and_ad_are_reused_across_the_break(self):
         broadcaster = PublicRadioBroadcaster("public-token", "business-1")
         loop = asyncio.get_running_loop()
