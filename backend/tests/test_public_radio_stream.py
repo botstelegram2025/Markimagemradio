@@ -10,6 +10,8 @@ ROUTES_TREE = ast.parse(ROUTES_PATH.read_text(encoding="utf-8"))
 TESTED_DEFINITIONS = {
     "select_next_ad",
     "preview_next_ad",
+    "should_insert_radio_jingle",
+    "get_radio_broadcaster",
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
@@ -27,6 +29,7 @@ test_namespace = {
     "asyncio": asyncio,
     "PUBLIC_STREAM_CHUNK_SECONDS": 0.25,
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
+    "PUBLIC_RADIO_BROADCASTERS": {},
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
@@ -34,6 +37,8 @@ exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
 PublicRadioBroadcaster = test_namespace["PublicRadioBroadcaster"]
 iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
+get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
+should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
 
 
 def make_mp3_frame():
@@ -74,6 +79,64 @@ class PublicRadioStreamTests(unittest.TestCase):
 
     def test_invalid_audio_does_not_emit_corrupt_chunks(self):
         self.assertEqual(list(iter_mp3_stream_chunks(b"not an mp3")), [])
+
+
+class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
+    def setUp(self):
+        test_namespace["PUBLIC_RADIO_BROADCASTERS"].clear()
+
+    def test_public_and_private_players_resolve_the_same_broadcaster_instance(self):
+        public_side = get_radio_broadcaster("business-1")
+        private_side = get_radio_broadcaster("business-1")
+
+        self.assertIs(public_side, private_side)
+        self.assertIsNone(public_side.token)
+        self.assertEqual(len(test_namespace["PUBLIC_RADIO_BROADCASTERS"]), 1)
+
+    def test_different_businesses_keep_separate_station_timelines(self):
+        first = get_radio_broadcaster("business-1")
+        second = get_radio_broadcaster("business-2")
+
+        self.assertIsNot(first, second)
+        self.assertEqual(len(test_namespace["PUBLIC_RADIO_BROADCASTERS"]), 2)
+
+    def test_jingle_is_inserted_once_only_when_an_ad_is_due_and_feature_is_enabled(self):
+        self.assertTrue(should_insert_radio_jingle(1, True, True, False))
+        self.assertFalse(should_insert_radio_jingle(0, True, True, False))
+        self.assertFalse(should_insert_radio_jingle(1, False, True, False))
+        self.assertFalse(should_insert_radio_jingle(1, True, False, False))
+        self.assertFalse(should_insert_radio_jingle(1, True, True, True))
+
+    def test_both_authenticated_and_public_endpoints_use_the_same_broadcaster_factory(self):
+        endpoint_names = {"authenticated_radio_live", "public_radio_live"}
+        endpoints = {
+            node.name: node for node in ROUTES_TREE.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name in endpoint_names
+        }
+        self.assertEqual(set(endpoints), endpoint_names)
+        for endpoint in endpoints.values():
+            calls = {
+                node.func.id for node in ast.walk(endpoint)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+            }
+            self.assertIn("get_radio_broadcaster", calls)
+
+    def test_broadcast_loop_no_longer_depends_on_public_token_validation(self):
+        broadcaster = next(
+            node for node in ROUTES_TREE.body
+            if isinstance(node, ast.ClassDef) and node.name == "PublicRadioBroadcaster"
+        )
+        run_method = next(
+            node for node in broadcaster.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "run"
+        )
+        calls = {
+            node.func.id for node in ast.walk(run_method)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        self.assertIn("ensure_radio_broadcast_access", calls)
+        self.assertIn("advance", calls)
+        self.assertNotIn("resolve_public_business", calls)
 
 
 class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
