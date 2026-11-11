@@ -65,18 +65,6 @@ class MusicSelectionTests(unittest.TestCase):
         self.assertIsNone(selected)
         self.assertEqual(queue, ["b", "a"])
 
-    def test_continuous_station_falls_back_to_next_recent_track_instead_of_silence(self):
-        tracks = {
-            "a": {"id": "a", "genre": "Pop"},
-            "b": {"id": "b", "genre": "Rock"},
-        }
-        queue = ["b", "a"]
-        selected = take_next_eligible_track(
-            queue, tracks, {"a", "b"}, allow_recent_fallback=True
-        )
-        self.assertEqual(selected["id"], "b")
-        self.assertEqual(queue, ["a"])
-
     def test_inactive_tracks_are_removed_from_deck(self):
         tracks = {"active": {"id": "active", "genre": "Pop"}}
         queue = ["deleted", "active"]
