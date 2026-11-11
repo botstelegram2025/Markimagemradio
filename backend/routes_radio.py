@@ -233,6 +233,11 @@ def should_insert_radio_jingle(songs_since_jingle, interval_songs, enabled, has_
     )
 
 
+def should_play_ad_after_jingle(previous_item_type, pending_ad):
+    """Mantém o anúncio do intervalo pendente para tocar logo após a vinheta."""
+    return previous_item_type == "jingle" and bool(pending_ad)
+
+
 async def radio_break_due(business_id, state, rules, dt):
     """Pré-consulta se a próxima peça após a música será vinheta ou anúncio."""
     if (state.get("current") or {}).get("type") != "music":
@@ -295,10 +300,13 @@ async def advance(business_id, allow_recent_fallback=False):
 
     item = None
     previous_item = state.get("current") or {}
+    previous_type = previous_item.get("type")
 
-    # A decisão de intervalo acontece exclusivamente quando uma música termina.
-    # A vinheta substitui o anúncio daquele intervalo; depois dela, começa outra música.
-    if previous_item.get("type") == "music":
+    # O intervalo é decidido ao fim da música. Se houver vinheta programada,
+    # ela toca primeiro e o anúncio elegível do mesmo intervalo fica pendente.
+    if previous_type == "music":
+        state["pending_ad_after_jingle"] = False
+        ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
         jingle_settings = await get_radio_jingle_settings(business_id)
         active_jingles = await db.radio_jingles.find(
             {"business_id": business_id, "status": "ativa"}, {"id": 1, "_id": 0}
@@ -312,11 +320,23 @@ async def advance(business_id, allow_recent_fallback=False):
             jingle = await next_radio_jingle(state, business_id)
             if jingle:
                 item = ("jingle", jingle)
+                state["pending_ad_after_jingle"] = bool(ads)
                 state["songs_since_jingle"] = 0
                 state["songs_since_break"] = 0
 
-        # Sem vinheta programada, ou sem MP3 ativo, tenta o anúncio elegível.
-        if not item and not rules.get("ads_paused"):
+        # Se não houver vinheta para este intervalo, toca o anúncio normalmente.
+        if not item and ads:
+            ad = select_next_ad(state, ads)
+            if ad:
+                item = ("ad", ad)
+                state["songs_since_break"] = 0
+
+    # A vinheta não consome nem substitui o anúncio: ele é executado em seguida.
+    elif should_play_ad_after_jingle(
+        previous_type, state.get("pending_ad_after_jingle", False)
+    ):
+        state["pending_ad_after_jingle"] = False
+        if not rules.get("ads_paused"):
             ads = await eligible_ads(business_id, dt)
             ad = select_next_ad(state, ads)
             if ad:
@@ -976,7 +996,8 @@ class PublicRadioBroadcaster:
                 and prepared.get("jingle_id") == item.get("id")
                 and prepared.get("jingle_audio_data")
             ):
-                self.prefetched_sequence = None
+                # Preserve the prefetched ad audio: it belongs to this same
+                # interval and will be consumed immediately after the jingle.
                 return prepared["jingle_audio_data"]
 
         if item.get("type") == "ad":
