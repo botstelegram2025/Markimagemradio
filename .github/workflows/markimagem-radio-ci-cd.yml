@@ -200,6 +200,17 @@ jobs:
             ffmpeg -version | head -n 1
             ffprobe -version | head -n 1
 
+            echo "[Diagnóstico] Configuração do serviço frontend..."
+            systemctl show markimagemradio-frontend.service --no-pager \
+              -p ActiveState -p SubState -p MainPID -p ExecStart -p WorkingDirectory -p Restart -p RestartSec -p FragmentPath
+            echo "--- Unit file do frontend ---"
+            systemctl cat markimagemradio-frontend.service --no-pager || true
+            echo "--- Últimas mensagens do frontend (inclui reinicializações anteriores) ---"
+            journalctl -u markimagemradio-frontend.service -n 35 --no-pager -o short-iso || true
+            echo "--- Processos Node e portas escutando ---"
+            ps -eo pid,ppid,stat,etime,args | grep -E '[n]ode|[s]erve' || true
+            ss -lntp || true
+
             echo "[7/7] Verificando resposta HTTP local do frontend..."
             if curl -fsS --max-time 5 http://127.0.0.1:3000/ -o /dev/null; then
               echo "OK: frontend responde em 127.0.0.1:3000."
