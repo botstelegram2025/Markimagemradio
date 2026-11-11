@@ -233,6 +233,28 @@ def should_insert_radio_jingle(songs_since_jingle, interval_songs, enabled, has_
     )
 
 
+async def radio_break_due(business_id, state, rules, dt):
+    """Pré-consulta se a próxima peça após a música será vinheta ou anúncio."""
+    if (state.get("current") or {}).get("type") != "music":
+        return False
+
+    settings = await get_radio_jingle_settings(business_id)
+    active_jingles = await db.radio_jingles.find(
+        {"business_id": business_id, "status": "ativa"}, {"id": 1, "_id": 0}
+    ).to_list(500)
+    if should_insert_radio_jingle(
+        state.get("songs_since_jingle", 0),
+        settings["interval_songs"],
+        settings["enabled"],
+        bool(active_jingles),
+    ):
+        return True
+
+    if rules.get("ads_paused"):
+        return False
+    return bool(await eligible_ads(business_id, dt))
+
+
 async def preview_next_radio_jingle(state, business_id):
     rows = await db.radio_jingles.find(
         {"business_id": business_id, "status": "ativa"}, P
@@ -386,18 +408,12 @@ async def radio_next(business_id: str | None = None, user=Depends(get_current_us
 
 @router.get("/radio/ad-due")
 async def radio_ad_due(business_id: str | None = None, user=Depends(get_current_user)):
-    """Consulta se há anúncio disponível após a música atual, sem consumir a fila."""
+    """Consulta se a próxima peça após a música será uma vinheta ou anúncio."""
     bid = await resolve_business(user, business_id)
     dt = local_now()
     rules = await get_rules(bid)
-    if rules.get("ads_paused"):
-        return {"due": False}
-
     state = await db.radio_states.find_one({"business_id": bid}, P) or {}
-    if int(state.get("songs_since_break", 0) or 0) < 1:
-        return {"due": False}
-
-    return {"due": bool(await eligible_ads(bid, dt))}
+    return {"due": await radio_break_due(bid, state, rules, dt)}
 
 
 @router.get("/radio/status")
@@ -1177,16 +1193,11 @@ async def public_radio_next(token: str):
 @router.get("/public/radio/{token}/ad-due")
 async def public_radio_ad_due(token: str):
     business = await resolve_public_business(token)
+    business_id = business["id"]
     dt = local_now()
-    rules = await get_rules(business["id"])
-    if rules.get("ads_paused"):
-        return {"due": False}
-
-    state = await db.radio_states.find_one({"business_id": business["id"]}, P) or {}
-    if int(state.get("songs_since_break", 0) or 0) < 1:
-        return {"due": False}
-
-    return {"due": bool(await eligible_ads(business["id"], dt))}
+    rules = await get_rules(business_id)
+    state = await db.radio_states.find_one({"business_id": business_id}, P) or {}
+    return {"due": await radio_break_due(business_id, state, rules, dt)}
 
 
 
