@@ -84,6 +84,11 @@ def select_next_ad(state, ads):
     state["ad_queue"] = queue
     return by_id[selected_id]
 
+def preview_next_ad(state, ads):
+    """Inspeciona o próximo anúncio sem consumir ou alterar a fila persistida."""
+    return select_next_ad(dict(state or {}), ads)
+
+
 async def next_track(state, rules, dt, business_id):
     pl = await db.playlists.find_one({"active": True}, P)
     if not pl or not pl.get("items"):
@@ -451,6 +456,7 @@ class PublicRadioBroadcaster:
         self.task = None
         self.lock = asyncio.Lock()
         self.stopped = False
+        self.prefetch_task = None
 
     async def subscribe(self):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -482,7 +488,96 @@ class PublicRadioBroadcaster:
                 except asyncio.QueueFull:
                     pass
 
+    async def prefetch_next_ad_audio(self):
+        """Prepara o próximo anúncio e seu fundo enquanto a música ainda está tocando."""
+        try:
+            rules = await get_rules(self.business_id)
+            if rules.get("ads_paused"):
+                return None
+
+            state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
+            if int(state.get("songs_since_break", 0) or 0) < 1:
+                return None
+
+            ads = await eligible_ads(self.business_id, local_now())
+            ad = preview_next_ad(state, ads)
+            if not ad:
+                return None
+
+            voice_id = ad.get("audio_file_id")
+            voice_doc = await db.files.find_one(
+                {"id": voice_id, "is_deleted": False}, P
+            )
+            if (
+                not voice_doc
+                or voice_doc.get("kind") not in PUBLIC_MEDIA_KINDS
+                or (voice_doc.get("business_id") and voice_doc.get("business_id") != self.business_id)
+                or not await public_file_is_playable(voice_doc, self.business_id)
+            ):
+                return None
+
+            voice_data, _content_type = await read_file(voice_doc)
+            prepared_audio = voice_data
+            background_id = None
+
+            if ad.get("background_music_enabled", True):
+                rows = await db.radio_background_music.find(
+                    {"status": "ativa"}, P
+                ).to_list(1000)
+                selected_background = choose_background_track(
+                    rows, state.get("last_background_music_id")
+                )
+                if selected_background:
+                    background_id = selected_background["id"]
+                    background_doc = await db.files.find_one(
+                        {"id": selected_background.get("file_id"), "is_deleted": False}, P
+                    )
+                    if (
+                        background_doc
+                        and background_doc.get("kind") == "radio_background"
+                        and (not background_doc.get("business_id") or background_doc.get("business_id") == self.business_id)
+                        and await public_file_is_playable(background_doc, self.business_id)
+                    ):
+                        background_data, _background_type = await read_file(background_doc)
+                        prepared_audio = await asyncio.to_thread(
+                            mix_public_ad_background, voice_data, background_data
+                        )
+
+            return {
+                "ad_id": ad["id"],
+                "background_id": background_id,
+                "audio_data": prepared_audio,
+            }
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            await log_error(
+                "public_radio_prefetch",
+                f"{self.business_id}: {exc}",
+                business_id=self.business_id,
+            )
+            return None
+
     async def load_item_audio(self, item):
+        if item.get("type") == "ad" and self.prefetch_task is not None:
+            task = self.prefetch_task
+            self.prefetch_task = None
+            try:
+                prepared = await task
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                prepared = None
+
+            expected_background_id = (item.get("background_music") or {}).get("id")
+            if (
+                prepared
+                and prepared.get("ad_id") == item.get("id")
+                and prepared.get("background_id") == expected_background_id
+                and prepared.get("audio_data")
+            ):
+                return prepared["audio_data"]
+
         media_id = str(item.get("media_url") or "").rstrip("/").rsplit("/", 1)[-1]
         file_doc = await db.files.find_one({"id": media_id, "is_deleted": False}, P)
         if (
@@ -525,6 +620,14 @@ class PublicRadioBroadcaster:
                         continue
 
                     audio_data = await self.load_item_audio(item)
+                    if item.get("type") == "music":
+                        if self.prefetch_task is not None and not self.prefetch_task.done():
+                            self.prefetch_task.cancel()
+                        # The ad and its independent background are prepared in parallel
+                        # with the music, removing FFmpeg work from the music-to-ad boundary.
+                        self.prefetch_task = asyncio.create_task(
+                            self.prefetch_next_ad_audio()
+                        )
                     chunks = list(iter_mp3_stream_chunks(audio_data))
                     if not chunks:
                         raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
@@ -555,6 +658,9 @@ class PublicRadioBroadcaster:
                     )
                     await asyncio.sleep(2)
         finally:
+            if self.prefetch_task is not None and not self.prefetch_task.done():
+                self.prefetch_task.cancel()
+            self.prefetch_task = None
             async with self.lock:
                 if self.task is asyncio.current_task():
                     self.task = None
