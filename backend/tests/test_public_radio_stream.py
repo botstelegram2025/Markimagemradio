@@ -1,7 +1,11 @@
 import ast
 import asyncio
 import contextlib
+import logging
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 
@@ -15,6 +19,11 @@ TESTED_DEFINITIONS = {
     "build_station_ad_mix_filter",
     "build_station_background_tail_filter",
     "build_station_crossfade_filter",
+    "render_station_audio",
+    "render_station_music",
+    "render_station_ad_with_background",
+    "render_station_background_tail",
+    "render_station_music_crossfade",
 }
 selected_nodes = [
     node for node in ROUTES_TREE.body
@@ -27,14 +36,20 @@ if loaded_names != TESTED_DEFINITIONS:
 
 test_namespace = {
     "asyncio": asyncio,
-    "PUBLIC_STREAM_CHUNK_SECONDS": 0.25,
-    "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
+    "PUBLIC_STREAM_CHUNK_SECONDS": 1.0,
+    "PUBLIC_STREAM_QUEUE_CHUNKS": 48,
     "RADIO_MUSIC_CUTOFF_SECONDS": 240.0,
     "RADIO_MUSIC_FADE_SECONDS": 1.5,
     "RADIO_AD_BED_VOLUME": 0.06,
     "RADIO_BACKGROUND_FADE_IN_SECONDS": 1.5,
     "RADIO_BACKGROUND_TAIL_SECONDS": 6.0,
     "RADIO_BACKGROUND_CROSSFADE_SECONDS": 1.5,
+    "RADIO_SAMPLE_RATE": 44100,
+    "logger": logging.getLogger("test.radio"),
+    "shutil": shutil,
+    "subprocess": subprocess,
+    "tempfile": tempfile,
+    "Path": Path,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
@@ -46,6 +61,11 @@ build_station_music_filter = test_namespace["build_station_music_filter"]
 build_station_ad_mix_filter = test_namespace["build_station_ad_mix_filter"]
 build_station_background_tail_filter = test_namespace["build_station_background_tail_filter"]
 build_station_crossfade_filter = test_namespace["build_station_crossfade_filter"]
+render_station_audio = test_namespace["render_station_audio"]
+render_station_music = test_namespace["render_station_music"]
+render_station_ad_with_background = test_namespace["render_station_ad_with_background"]
+render_station_background_tail = test_namespace["render_station_background_tail"]
+render_station_music_crossfade = test_namespace["render_station_music_crossfade"]
 
 
 def make_mp3_frame():
@@ -140,6 +160,50 @@ class SharedBroadcasterTests(unittest.IsolatedAsyncioTestCase):
                 broadcaster.task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await broadcaster.task
+
+
+class RealFFmpegStationRenderingTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg não está instalado no ambiente de teste")
+    def test_ad_mix_tail_and_crossfade_render_valid_continuous_mp3(self):
+        with tempfile.TemporaryDirectory(prefix="markimagem-radio-test-") as temp_dir:
+            root = Path(temp_dir)
+
+            def make_tone(name, frequency, duration):
+                output = root / name
+                subprocess.run(
+                    [
+                        shutil.which("ffmpeg"),
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i",
+                        f"sine=frequency={frequency}:duration={duration}",
+                        "-ar", "44100", "-ac", "2", "-b:a", "128k", str(output),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                return output.read_bytes()
+
+            voice = make_tone("voice.mp3", 660, 4)
+            background = make_tone("background.mp3", 220, 2)
+            music = make_tone("music.mp3", 440, 5)
+
+            segments = [
+                (render_station_ad_with_background(voice, background, 4), 4.0),
+                (render_station_background_tail(background, 4), 7.5),
+                (render_station_music_crossfade(background, 11.5, music, 5), 5.0),
+            ]
+
+            for audio_data, expected_duration in segments:
+                self.assertIsNotNone(audio_data)
+                chunks = list(iter_mp3_stream_chunks(audio_data))
+                self.assertTrue(chunks, "FFmpeg precisa produzir quadros MP3 válidos")
+                rendered_duration = sum(duration for _chunk, duration in chunks)
+                self.assertAlmostEqual(
+                    rendered_duration,
+                    expected_duration,
+                    delta=0.30,
+                )
 
 
 class StationAudioTransitionTests(unittest.TestCase):
