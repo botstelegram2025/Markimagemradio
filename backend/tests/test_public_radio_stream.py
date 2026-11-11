@@ -1,6 +1,9 @@
 import ast
 import asyncio
 from pathlib import Path
+import shutil
+import subprocess
+import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
 
@@ -11,6 +14,8 @@ TESTED_DEFINITIONS = {
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
+    "build_public_ad_mix_filter",
+    "render_public_ad_with_background",
 }
 selected_nodes = [
     node for node in ROUTES_TREE.body
@@ -29,6 +34,11 @@ test_namespace = {
     "PUBLIC_STREAM_QUEUE_CHUNKS": 48,
     "RADIO_MUSIC_CUTOFF_SECONDS": 240.0,
     "RADIO_TRANSITION_GAP_SECONDS": 1.5,
+    "RADIO_AD_BED_VOLUME": 0.06,
+    "shutil": shutil,
+    "subprocess": subprocess,
+    "tempfile": tempfile,
+    "Path": Path,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
@@ -36,6 +46,8 @@ exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
 PublicRadioBroadcaster = test_namespace["PublicRadioBroadcaster"]
 iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
+build_public_ad_mix_filter = test_namespace["build_public_ad_mix_filter"]
+render_public_ad_with_background = test_namespace["render_public_ad_with_background"]
 
 
 def make_mp3_frame():
@@ -103,7 +115,7 @@ class PublicRadioStreamTests(unittest.TestCase):
 
 
 class PublicRadioArchitectureTests(unittest.TestCase):
-    def test_public_broadcaster_uses_no_mixers_and_disables_separate_background_track(self):
+    def test_public_broadcaster_keeps_ad_background_but_has_no_transition_renderers(self):
         broadcaster = next(
             node for node in ROUTES_TREE.body
             if isinstance(node, ast.ClassDef) and node.name == "PublicRadioBroadcaster"
@@ -117,7 +129,6 @@ class PublicRadioArchitectureTests(unittest.TestCase):
             for node in ast.walk(run_method)
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         }
-        self.assertNotIn("render_station_ad_with_background", called_names)
         self.assertNotIn("render_station_background_tail", called_names)
         self.assertNotIn("render_station_music_crossfade", called_names)
 
@@ -129,7 +140,18 @@ class PublicRadioArchitectureTests(unittest.TestCase):
         )
         kwargs = {keyword.arg: keyword.value for keyword in advance_call.keywords}
         self.assertIsInstance(kwargs["include_background_music"], ast.Constant)
-        self.assertFalse(kwargs["include_background_music"].value)
+        self.assertTrue(kwargs["include_background_music"].value)
+
+        program_method = next(
+            node for node in broadcaster.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "broadcast_program_item"
+        )
+        program_calls = {
+            node.func.id
+            for node in ast.walk(program_method)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        self.assertIn("render_public_ad_with_background", program_calls)
 
     def test_transition_gap_is_exactly_one_and_a_half_seconds(self):
         self.assertEqual(test_namespace["RADIO_TRANSITION_GAP_SECONDS"], 1.5)
@@ -139,10 +161,11 @@ class PublicRadioTransitionTests(unittest.IsolatedAsyncioTestCase):
     async def test_music_is_passed_through_without_rendering_and_waits_1_5_seconds(self):
         broadcaster = PublicRadioBroadcaster(None, "business-1")
         audio = make_mp3_frame() * 10
-        broadcaster.load_item_audio = AsyncMock(return_value=audio)
+        broadcaster.load_item_audio = AsyncMock(return_value=(audio, None))
         broadcaster.broadcast_audio = AsyncMock()
 
-        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep, \
+             patch("asyncio.to_thread", new_callable=AsyncMock) as to_thread:
             await broadcaster.broadcast_program_item({"type": "music"})
 
         broadcaster.load_item_audio.assert_awaited_once_with({"type": "music"})
@@ -150,27 +173,59 @@ class PublicRadioTransitionTests(unittest.IsolatedAsyncioTestCase):
             audio,
             max_duration_seconds=240.0,
         )
+        to_thread.assert_not_awaited()
         sleep.assert_awaited_once_with(1.5)
 
-    async def test_ad_is_passed_through_without_separate_background_mix(self):
+    async def test_ad_uses_only_simple_voice_and_bed_mix_then_1_5_second_gap(self):
         broadcaster = PublicRadioBroadcaster(None, "business-1")
-        audio = make_mp3_frame() * 10
-        broadcaster.load_item_audio = AsyncMock(return_value=audio)
+        voice = make_mp3_frame() * 10
+        background = make_mp3_frame() * 20
+        mixed = make_mp3_frame() * 15
+        broadcaster.load_item_audio = AsyncMock(return_value=(voice, background))
         broadcaster.broadcast_audio = AsyncMock()
 
-        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep, \
+             patch("asyncio.to_thread", new_callable=AsyncMock, return_value=mixed) as to_thread:
             await broadcaster.broadcast_program_item({"type": "ad"})
 
+        to_thread.assert_awaited_once_with(
+            render_public_ad_with_background,
+            voice,
+            background,
+        )
         broadcaster.broadcast_audio.assert_awaited_once_with(
-            audio,
+            mixed,
             max_duration_seconds=None,
         )
         sleep.assert_awaited_once_with(1.5)
 
+    async def test_ad_without_background_still_plays_voice_and_advances(self):
+        broadcaster = PublicRadioBroadcaster(None, "business-1")
+        voice = make_mp3_frame() * 10
+        broadcaster.load_item_audio = AsyncMock(return_value=(voice, None))
+        broadcaster.broadcast_audio = AsyncMock()
+
+        with patch("asyncio.sleep", new_callable=AsyncMock) as sleep, \
+             patch("asyncio.to_thread", new_callable=AsyncMock) as to_thread:
+            await broadcaster.broadcast_program_item({"type": "ad"})
+
+        to_thread.assert_not_awaited()
+        broadcaster.broadcast_audio.assert_awaited_once_with(
+            voice,
+            max_duration_seconds=None,
+        )
+        sleep.assert_awaited_once_with(1.5)
+
+    def test_ad_mix_keeps_voice_full_and_background_at_six_percent(self):
+        graph = build_public_ad_mix_filter()
+        self.assertIn("volume=0.060", graph)
+        self.assertIn("amix=inputs=2:duration=first", graph)
+        self.assertIn("normalize=0", graph)
+
     async def test_stopped_station_does_not_wait_for_another_transition(self):
         broadcaster = PublicRadioBroadcaster(None, "business-1")
         broadcaster.stopped = True
-        broadcaster.load_item_audio = AsyncMock(return_value=make_mp3_frame())
+        broadcaster.load_item_audio = AsyncMock(return_value=(make_mp3_frame(), None))
         broadcaster.broadcast_audio = AsyncMock()
 
         with patch("asyncio.sleep", new_callable=AsyncMock) as sleep:
