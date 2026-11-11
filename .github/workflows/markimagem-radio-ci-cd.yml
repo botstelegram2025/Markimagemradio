@@ -200,7 +200,22 @@ jobs:
             ffmpeg -version | head -n 1
             ffprobe -version | head -n 1
 
-            echo "SUCESSO: SSH, permissões, frontend, backend e processamento de áudio confirmados. Nenhum serviço antigo foi alterado."
+            echo "[7/7] Verificando resposta HTTP local do frontend..."
+            if curl -fsS --max-time 5 http://127.0.0.1:3000/ -o /dev/null; then
+              echo "OK: frontend responde em 127.0.0.1:3000."
+            else
+              echo "FALHA: serviço está ativo no systemd, mas não responde em 127.0.0.1:3000."
+              echo "--- Diagnóstico seguro do serviço frontend ---"
+              systemctl show markimagemradio-frontend.service --no-pager \
+                -p ActiveState -p SubState -p MainPID -p ExecStart -p FragmentPath
+              echo "--- Portas TCP em escuta ---"
+              ss -lntp || true
+              echo "--- Últimas mensagens do serviço (sem variáveis de ambiente) ---"
+              journalctl -u markimagemradio-frontend.service -n 35 --no-pager -o short-iso || true
+              exit 20
+            fi
+
+            echo "SUCESSO: SSH, permissões, frontend HTTP, backend e processamento de áudio confirmados. Nenhum serviço antigo foi alterado."
           '
 
   deploy:
