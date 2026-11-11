@@ -157,10 +157,20 @@ jobs:
               exit 12
             fi
             if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"public-radio-backend-20261111\"" /usr/local/sbin/markimagemradio-deploy; then
-              echo "OK: executor atualizado para receber o build pronto do GitHub Actions."
+              echo "OK: marcador de versão do executor encontrado."
             else
-              echo "FALHA: executor antigo detectado. Execute scripts/update-github-deploy-executor.sh uma vez como root na VPS."
+              echo "FALHA: marcador de versão do executor ausente."
               exit 17
+            fi
+            EXPECTED_EXECUTOR_BLOB="8eecf4e6f6f7ab1f003b516d9806dc221047b2c6"
+            ACTUAL_EXECUTOR_BLOB="$(git -C /opt/markimagemradio-novo hash-object /usr/local/sbin/markimagemradio-deploy)"
+            echo "Executor instalado: $ACTUAL_EXECUTOR_BLOB"
+            echo "Executor aprovado:   $EXPECTED_EXECUTOR_BLOB"
+            if test "$ACTUAL_EXECUTOR_BLOB" = "$EXPECTED_EXECUTOR_BLOB"; then
+              echo "OK: executor instalado é idêntico ao script aprovado na main."
+            else
+              echo "FALHA: executor instalado está desatualizado; não é seguro autorizar publicação."
+              exit 21
             fi
 
             echo "[3/5] Verificando autorização sudo sem executar publicação..."
