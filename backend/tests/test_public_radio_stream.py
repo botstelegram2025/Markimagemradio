@@ -43,6 +43,7 @@ iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
 should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
+select_music_track = test_namespace["select_music_track"]
 
 
 def make_mp3_frame():
