@@ -221,8 +221,15 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         : "/radio/live/status";
       try {
         const response = await api.get(path);
-        if (!active || !response.data?.current) return;
-        const current = response.data.current;
+        if (!active) return;
+        const current = response.data?.current;
+        if (!current) {
+          itemRef.current = null;
+          mainItemRef.current = null;
+          setItem(null);
+          setProgress(0);
+          return;
+        }
         itemRef.current = current;
         mainItemRef.current = current;
         setItem(current);
