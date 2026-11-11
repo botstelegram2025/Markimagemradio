@@ -1,4 +1,4 @@
-import { Play, Pause, Loader2, Volume2, VolumeX, Wifi, WifiOff, Megaphone, Music2 } from "lucide-react";
+import { Play, Pause, Loader2, Volume2, VolumeX, Wifi, WifiOff, Megaphone, Music2, Radio } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { useRadio } from "@/context/RadioContext";
 import { mediaUrl } from "@/lib/api";
@@ -68,7 +68,37 @@ export function PublicRadioPlayer() {
 }
 
 const VolumeControl = () => {
-  const { volume, setVolume, adVolume, setAdVolume, enableAdOverlap } = useRadio();
+  const { volume, setVolume, adVolume, setAdVolume, setMasterVolume, isContinuous, enableAdOverlap } = useRadio();
+
+  if (isContinuous) {
+    return (
+      <div className="flex items-center gap-3 w-full max-w-[280px]">
+        <button
+          data-testid="radio-mute-btn"
+          aria-label={volume > 0 ? "Silenciar rádio" : "Ativar som"}
+          title={volume > 0 ? "Silenciar rádio" : "Ativar som"}
+          onClick={() => setMasterVolume(volume > 0 ? 0 : 0.8)}
+          className="text-slate-300 hover:text-white"
+        >
+          {volume > 0 ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
+        </button>
+        <div className="flex-1 min-w-0">
+          <div className="flex justify-between text-xs text-slate-300 mb-1">
+            <span>Volume geral</span>
+            <span>{Math.round(volume * 100)}%</span>
+          </div>
+          <Slider
+            data-testid="radio-player-volume-slider"
+            value={[Math.round(volume * 100)]}
+            max={100}
+            step={1}
+            onValueChange={(v) => setMasterVolume(v[0] / 100)}
+            aria-label="Volume geral da rádio"
+          />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="flex flex-col gap-3 w-full max-w-[280px]">
@@ -125,13 +155,14 @@ export default function RadioPlayer({ stationName = "Minha Rádio" }) {
   const { item, playing, conn, error, progress } = useRadio();
   const [label, color] = CONN[conn];
   const isAd = item?.type === "ad";
+  const isJingle = item?.type === "jingle";
   return (
     <div data-testid="radio-player" className="grain relative overflow-hidden rounded-3xl border border-border bg-[#0f1522] p-6 sm:p-8">
       <div className="absolute -top-24 -right-24 w-72 h-72 rounded-full bg-primary/20 blur-3xl" />
       <div className="relative flex flex-col sm:flex-row gap-6 sm:items-center">
         <div className="w-28 h-28 sm:w-36 sm:h-36 rounded-2xl bg-secondary overflow-hidden flex items-center justify-center shrink-0 border border-border">
           {item?.cover_url ? <img src={mediaUrl(item.cover_url)} alt="Capa" className="w-full h-full object-cover" />
-            : isAd ? <Megaphone className="w-12 h-12 text-accent" /> : <Music2 className="w-12 h-12 text-slate-500" />}
+            : isAd ? <Megaphone className="w-12 h-12 text-accent" /> : isJingle ? <Radio className="w-12 h-12 text-primary" /> : <Music2 className="w-12 h-12 text-slate-500" />}
         </div>
         <div className="flex-1 min-w-0 space-y-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -144,6 +175,7 @@ export default function RadioPlayer({ stationName = "Minha Rádio" }) {
               {conn === "error" || conn === "reconnecting" ? <WifiOff className="w-3.5 h-3.5" /> : <Wifi className="w-3.5 h-3.5" />} {label}
             </span>
             {isAd && <span data-testid="radio-current-ad-badge" className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-accent text-accent-foreground">Anúncio</span>}
+            {isJingle && <span data-testid="radio-current-jingle-badge" className="text-xs font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-primary/20 text-primary">Vinheta</span>}
           </div>
           <p className="text-xs uppercase tracking-[0.2em] text-slate-400">{stationName}</p>
           <h2 data-testid="radio-now-playing-title" className="text-2xl sm:text-3xl font-bold truncate">{item?.title || "Aperte o play para começar"}</h2>
@@ -169,7 +201,7 @@ export function MiniPlayer() {
       <PlayButton size="sm" />
       <div className="min-w-0 hidden sm:block">
         <p className="text-sm font-semibold truncate max-w-[220px]">{item?.title || "Minha Rádio"}</p>
-        <p className="text-xs text-slate-400 truncate max-w-[220px]">{item ? (item.type === "ad" ? "Anúncio" : item.artist) : CONN[conn][0]}</p>
+        <p className="text-xs text-slate-400 truncate max-w-[220px]">{item ? (item.type === "ad" ? "Anúncio" : item.type === "jingle" ? "Vinheta" : item.artist) : CONN[conn][0]}</p>
       </div>
       <Equalizer active={playing && conn === "live"} />
     </div>

@@ -80,7 +80,8 @@ function fadeAudioTo(audioElement, target, duration, timerRef) {
 }
 
 // Client-side transport for the server-side per-business programming engine.
-export function RadioProvider({ businessId = null, publicToken = null, children, enableAdOverlap = false }) {
+export function RadioProvider({ businessId = null, publicToken = null, sharedStream = false, children, enableAdOverlap = false }) {
+  const continuousStream = Boolean(publicToken || sharedStream);
   const audio = useRef(null);
   const overlayAudio = useRef(null);
   const backgroundAudio = useRef(null);
@@ -115,19 +116,21 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
   const wantPlay = useRef(false);
   const retries = useRef(0);
   const lastPresenceAt = useRef(0);
+  const streamRetryTimerRef = useRef(null);
 
   useEffect(() => {
-    if (publicToken) {
-      // Public listeners attach to one server-driven stream. The browser keeps
-      // one media URL for the entire station; songs and ads never replace src.
+    if (continuousStream) {
+      // Public and authenticated clients keep one fixed source and receive
+      // exactly the same server-side program timeline for this business.
       const stream = new Audio();
       stream.preload = "none";
-      stream.crossOrigin = "anonymous";
-      stream.src = mediaUrl(`/api/public/radio/${encodeURIComponent(publicToken)}/live`);
+      stream.crossOrigin = publicToken ? "anonymous" : "use-credentials";
+      stream.src = mediaUrl(publicToken
+        ? `/api/public/radio/${encodeURIComponent(publicToken)}/live`
+        : "/api/radio/live");
       audio.current = stream;
 
       const onPlaying = () => {
-        setItem({ type: "live", title: "Rádio ao vivo", artist: "MarkImagem Rádio Web" });
         setConn("live");
         setPlaying(true);
         setError("");
@@ -145,7 +148,15 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         if (!wantPlay.current) return;
         setPlaying(false);
         setConn("reconnecting");
-        setError("Conexão interrompida. Tente tocar novamente.");
+        setError("Conexão interrompida. Reconectando à transmissão…");
+        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
+        streamRetryTimerRef.current = window.setTimeout(() => {
+          if (!wantPlay.current) return;
+          stream.load();
+          stream.play().catch(() => {
+            setConn("reconnecting");
+          });
+        }, 1000);
       };
 
       stream.addEventListener("playing", onPlaying);
@@ -154,6 +165,8 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       stream.addEventListener("error", onError);
 
       return () => {
+        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
+        streamRetryTimerRef.current = null;
         stream.removeEventListener("playing", onPlaying);
         stream.removeEventListener("waiting", onWaiting);
         stream.removeEventListener("pause", onPause);
@@ -196,10 +209,56 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       background.pause();
       background.src = "";
     };
-  }, [publicToken]);
+  }, [publicToken, sharedStream, continuousStream]);
+
+  useEffect(() => {
+    if (!continuousStream) return undefined;
+    let active = true;
+    const refreshStatus = async () => {
+      if (!wantPlay.current) return;
+      const path = publicToken
+        ? `/public/radio/${encodeURIComponent(publicToken)}/status`
+        : "/radio/live/status";
+      try {
+        const response = await api.get(path);
+        if (!active) return;
+        const current = response.data?.current;
+        if (!current) {
+          itemRef.current = null;
+          mainItemRef.current = null;
+          setItem(null);
+          setProgress(0);
+          return;
+        }
+        itemRef.current = current;
+        mainItemRef.current = current;
+        setItem(current);
+        setProgress(Number(response.data.progress) || 0);
+        if ("mediaSession" in navigator && typeof window.MediaMetadata === "function") {
+          navigator.mediaSession.metadata = new window.MediaMetadata({
+            title: current.title || "Rádio ao vivo",
+            artist: current.type === "ad" ? `Anúncio • ${current.artist || ""}` : current.artist || "MarkImagem Rádio Web",
+            album: "MarkImagem Rádio Web",
+          });
+        }
+      } catch {
+        // A falha de metadados não interrompe o áudio contínuo.
+      }
+    };
+    const timer = window.setInterval(refreshStatus, 4000);
+    refreshStatus();
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [continuousStream, publicToken]);
 
   useEffect(() => {
     if (audio.current) {
+      if (continuousStream) {
+        // The server has already mixed music, jingle and ad; the listener controls one master volume.
+        audio.current.volume = volume;
+      } else {
       const current = itemRef.current;
       const duration = audio.current.duration;
       const musicFadeStart = current?.type === "music"
@@ -208,13 +267,14 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       const musicFade = musicFadeStart !== null && audio.current.currentTime >= musicFadeStart
         ? getMusicEndFadeProgress(audio.current.currentTime, duration)
         : 0;
-      audio.current.volume = current?.type === "ad"
-        ? adVolume
-        : musicFadeStart !== null && audio.current.currentTime >= musicFadeStart
-          ? volume * (1 - musicFade)
-          : overlayActiveRef.current
-            ? volume * 0.10
-            : volume;
+        audio.current.volume = current?.type === "ad"
+          ? adVolume
+          : musicFadeStart !== null && audio.current.currentTime >= musicFadeStart
+            ? volume * (1 - musicFade)
+            : overlayActiveRef.current
+              ? volume * 0.10
+              : volume;
+      }
     }
     if (overlayAudio.current) overlayAudio.current.volume = adVolume;
     if (backgroundAudio.current && !backgroundAudio.current.paused) {
@@ -245,7 +305,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
     }
     localStorage.setItem("mk_vol", String(volume));
     localStorage.setItem("mk_ad_vol", String(adVolume));
-  }, [volume, adVolume]);
+  }, [volume, adVolume, continuousStream]);
 
   useEffect(() => {
     if (publicToken) return undefined;
@@ -258,7 +318,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         playing: Boolean(current),
         connection: conn,
         current_id: current?.id || null,
-        current_type: current?.type || null,
+        current_type: current?.type === "ad" ? "ad" : current?.type === "jingle" ? "jingle" : current ? "music" : null,
         current_title: current?.title || "",
         current_artist: current?.artist || "",
         current_duration: Number(current?.duration) || 0,
@@ -901,7 +961,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
     setError("");
     const a = audio.current;
 
-    if (publicToken) {
+    if (continuousStream) {
       if (!a) return;
       setConn("connecting");
       try {
@@ -965,10 +1025,12 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       }
     }
     loadNextRef.current?.();
-  }, [publicToken, runTailTransition]);
+  }, [continuousStream, runTailTransition]);
 
   const pause = useCallback(() => {
     wantPlay.current = false;
+    if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
+    streamRetryTimerRef.current = null;
     audio.current?.pause();
     overlayAudio.current?.pause();
     backgroundAudio.current?.pause();
@@ -1003,7 +1065,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
   }, [playing]);
 
   return (
-    <RadioCtx.Provider value={{ item, playing, conn, error, volume, setVolume, adVolume, setAdVolume, setMasterVolume, enableAdOverlap, toggle, play, pause, progress }}>
+    <RadioCtx.Provider value={{ item, playing, conn, error, volume, setVolume, adVolume, setAdVolume, setMasterVolume, isContinuous: continuousStream, enableAdOverlap, toggle, play, pause, progress }}>
       {children}
     </RadioCtx.Provider>
   );
