@@ -1025,7 +1025,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       }
     }
     loadNextRef.current?.();
-  }, [publicToken, sharedStream, continuousStream, runTailTransition]);
+  }, [continuousStream, runTailTransition]);
 
   const pause = useCallback(() => {
     wantPlay.current = false;
