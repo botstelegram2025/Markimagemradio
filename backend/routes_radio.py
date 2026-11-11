@@ -95,6 +95,17 @@ def preview_next_ad(state, ads):
     return select_next_ad(dict(state or {}), ads)
 
 
+def select_music_track(queue, tracks_by_id, recent_ids, genres=None, allow_recent_fallback=False):
+    """Select a non-recent track, with a continuous-station fallback when needed."""
+    track = take_next_eligible_track(queue, tracks_by_id, recent_ids, genres)
+    if track:
+        return track
+    if allow_recent_fallback and queue:
+        # Keep the station on air if every active song is inside the no-repeat window.
+        return tracks_by_id[queue.pop(0)]
+    return None
+
+
 async def next_track(state, rules, dt, business_id, allow_recent_fallback=False):
     pl = await db.playlists.find_one({"active": True}, P)
     if not pl or not pl.get("items"):
@@ -151,7 +162,7 @@ async def next_track(state, rules, dt, business_id, allow_recent_fallback=False)
     if not queue and active_ids:
         queue = shuffled_track_ids(active_ids)
 
-    track = take_next_eligible_track(
+    track = select_music_track(
         queue, tracks, recent_ids, genres,
         allow_recent_fallback=allow_recent_fallback,
     )
