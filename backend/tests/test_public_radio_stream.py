@@ -54,7 +54,7 @@ class PublicRadioStreamTests(unittest.TestCase):
             (size >> 7) & 0x7F,
             size & 0x7F,
         ])
-        id3 = b"ID3\\x04\\x00\\x00" + synchsafe + id3_payload
+        id3 = b"ID3\x04\x00\x00" + synchsafe + id3_payload
         id3v1 = b"TAG" + bytes(125)
 
         self.assertEqual(strip_mp3_metadata(id3 + frame + id3v1), frame)
@@ -76,14 +76,15 @@ class PublicRadioStreamTests(unittest.TestCase):
 
     def test_limits_music_to_four_minutes_without_reencoding(self):
         frame = make_mp3_frame()
-        source = frame * 1000
+        source = frame * 10000
         chunks = list(iter_mp3_stream_chunks(source, max_duration_seconds=240))
         streamed = b"".join(chunk for chunk, _duration in chunks)
         durations = sum(duration for _chunk, duration in chunks)
 
         self.assertTrue(streamed)
-        self.assertEqual(streamed, source)
+        self.assertLess(len(streamed), len(source))
         self.assertLessEqual(durations, 240)
+        self.assertGreater(durations, 239.9)
 
     def test_short_duration_limit_stops_on_complete_mp3_frames(self):
         frame = make_mp3_frame()
@@ -99,6 +100,39 @@ class PublicRadioStreamTests(unittest.TestCase):
 
     def test_invalid_audio_does_not_emit_corrupt_chunks(self):
         self.assertEqual(list(iter_mp3_stream_chunks(b"not an mp3")), [])
+
+
+class PublicRadioArchitectureTests(unittest.TestCase):
+    def test_public_broadcaster_uses_no_mixers_and_disables_separate_background_track(self):
+        broadcaster = next(
+            node for node in ROUTES_TREE.body
+            if isinstance(node, ast.ClassDef) and node.name == "PublicRadioBroadcaster"
+        )
+        run_method = next(
+            node for node in broadcaster.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "run"
+        )
+        called_names = {
+            node.func.id
+            for node in ast.walk(run_method)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        self.assertNotIn("render_station_ad_with_background", called_names)
+        self.assertNotIn("render_station_background_tail", called_names)
+        self.assertNotIn("render_station_music_crossfade", called_names)
+
+        advance_call = next(
+            node for node in ast.walk(run_method)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "advance"
+        )
+        kwargs = {keyword.arg: keyword.value for keyword in advance_call.keywords}
+        self.assertIsInstance(kwargs["include_background_music"], ast.Constant)
+        self.assertFalse(kwargs["include_background_music"].value)
+
+    def test_transition_gap_is_exactly_one_and_a_half_seconds(self):
+        self.assertEqual(test_namespace["RADIO_TRANSITION_GAP_SECONDS"], 1.5)
 
 
 class PublicRadioTransitionTests(unittest.IsolatedAsyncioTestCase):
