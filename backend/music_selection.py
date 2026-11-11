@@ -10,7 +10,7 @@ def shuffled_track_ids(track_ids):
     return shuffled
 
 
-def take_next_eligible_track(queue, tracks_by_id, recent_ids, genres=None, allow_recent_fallback=False):
+def take_next_eligible_track(queue, tracks_by_id, recent_ids, genres=None):
     """Pop the next shuffled track that is active and not in the recent-play window.
 
     Recently played IDs remain in the deck, so they can be selected after they age
@@ -36,10 +36,5 @@ def take_next_eligible_track(queue, tracks_by_id, recent_ids, genres=None, allow
         track = tracks_by_id[track_id]
         queue.pop(index)
         return track
-
-    if allow_recent_fallback and queue:
-        # Continuous station fallback: keep the shared broadcast on air
-        # when every active track is temporarily inside the no-repeat window.
-        return tracks_by_id[queue.pop(0)]
 
     return None
