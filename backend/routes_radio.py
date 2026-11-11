@@ -1,4 +1,8 @@
 import asyncio
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
@@ -414,6 +418,59 @@ def iter_mp3_stream_chunks(
 
 RADIO_MUSIC_CUTOFF_SECONDS = 240.0
 RADIO_TRANSITION_GAP_SECONDS = 1.5
+RADIO_AD_BED_VOLUME = 0.06
+
+
+def build_public_ad_mix_filter():
+    """Mix the ad voice with its separate background bed; no transition effects."""
+    return (
+        "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[voice];"
+        "[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"volume={RADIO_AD_BED_VOLUME:.3f}[bed];"
+        "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+        "asetpts=PTS-STARTPTS[out]"
+    )
+
+
+def render_public_ad_with_background(voice_data: bytes, background_data: bytes):
+    """Create one simple ad mix; the public stream itself stays pass-through."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not voice_data or not background_data:
+        return None
+
+    with tempfile.TemporaryDirectory(prefix="markimagem-radio-ad-") as temp_dir:
+        root = Path(temp_dir)
+        voice_path = root / "voice.mp3"
+        background_path = root / "background.audio"
+        output_path = root / "ad-with-background.mp3"
+        voice_path.write_bytes(voice_data)
+        background_path.write_bytes(background_data)
+
+        command = [
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-filter_complex_threads", "1", "-y",
+            "-i", str(voice_path),
+            "-stream_loop", "-1", "-i", str(background_path),
+            "-filter_complex", build_public_ad_mix_filter(),
+            "-map", "[out]", "-vn",
+            "-ar", "44100", "-ac", "2",
+            "-c:a", "libmp3lame", "-b:a", "128k",
+            "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
+            "-f", "mp3", str(output_path),
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=20,
+                check=False,
+            )
+            if result.returncode == 0 and output_path.is_file():
+                return output_path.read_bytes() or None
+        except (OSError, subprocess.SubprocessError):
+            return None
+    return None
 
 
 class PublicRadioBroadcaster:
@@ -481,8 +538,23 @@ class PublicRadioBroadcaster:
             raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
 
     async def broadcast_program_item(self, item):
-        """Play original item audio, then leave a clean 1.5s gap before the next item."""
-        audio_data = await self.load_item_audio(item)
+        """Play original music or a simply mixed ad, then leave a clean 1.5s gap."""
+        audio_data, background_data = await self.load_item_audio(item)
+        if item.get("type") == "ad" and background_data:
+            mixed_audio = await asyncio.to_thread(
+                render_public_ad_with_background,
+                audio_data,
+                background_data,
+            )
+            if mixed_audio:
+                audio_data = mixed_audio
+            else:
+                await log_error(
+                    "radio_ad_background_mix",
+                    f"{self.business_id}: não foi possível mixar o fundo do anúncio; locução preservada.",
+                    business_id=self.business_id,
+                )
+
         max_duration = (
             RADIO_MUSIC_CUTOFF_SECONDS
             if item.get("type") == "music" else None
@@ -503,20 +575,37 @@ class PublicRadioBroadcaster:
             raise RuntimeError("A faixa selecionada não está disponível para esta rádio.")
 
         audio_data, _content_type = await read_file(file_doc)
-        return strip_mp3_metadata(audio_data)
+        background_data = None
+        if item.get("type") == "ad" and item.get("background_music"):
+            background_id = str(
+                item["background_music"].get("media_url") or ""
+            ).rstrip("/").rsplit("/", 1)[-1]
+            background_doc = await db.files.find_one(
+                {"id": background_id, "is_deleted": False}, P
+            )
+            if (
+                background_doc
+                and background_doc.get("kind") == "radio_background"
+                and (not background_doc.get("business_id") or background_doc.get("business_id") == self.business_id)
+                and await public_file_is_playable(background_doc, self.business_id)
+            ):
+                background_data, _background_type = await read_file(background_doc)
+
+        return strip_mp3_metadata(audio_data), (
+            strip_mp3_metadata(background_data) if background_data else None
+        )
 
     async def run(self):
         try:
             while not self.stopped:
                 try:
                     await resolve_radio_business(self.business_id)
-                    # The station task is the only owner of the shared programming cursor.
-                    # Separate background tracks and FFmpeg overlays are deliberately
-                    # disabled in this stable pass-through public stream.
+                    # The station task owns one shared cursor. The only processing
+                    # retained is the minimal ad+bed mix; music and transitions pass through.
                     item = await advance(
                         self.business_id,
                         allow_recent_fallback=True,
-                        include_background_music=False,
+                        include_background_music=True,
                     )
                     if not item:
                         await asyncio.sleep(5)
