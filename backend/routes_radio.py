@@ -222,7 +222,7 @@ async def next_radio_jingle(state):
 async def advance(business_id, allow_recent_fallback=False):
     dt = local_now()
     rules = await get_rules(business_id)
-    state = await db.radio_states.find_one({"business_id": business_id}, P) or \\
+    state = await db.radio_states.find_one({"business_id": business_id}, P) or \
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
     if state.get("sequence_version") != "music_ad_v1":
