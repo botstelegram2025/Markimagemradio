@@ -97,7 +97,7 @@ jobs:
 
   preflight:
     name: Testar acesso à VPS sem publicar
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     needs:
       - validate
     runs-on: ubuntu-latest
