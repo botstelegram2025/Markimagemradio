@@ -441,7 +441,7 @@ def render_public_ad_with_background(voice_data: bytes, background_data: bytes):
     with tempfile.TemporaryDirectory(prefix="markimagem-radio-ad-") as temp_dir:
         root = Path(temp_dir)
         voice_path = root / "voice.mp3"
-        background_path = root / "background.audio"
+        background_path = root / "background.mp3"
         output_path = root / "ad-with-background.mp3"
         voice_path.write_bytes(voice_data)
         background_path.write_bytes(background_data)
