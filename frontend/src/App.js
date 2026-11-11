@@ -6,6 +6,7 @@ import { AdminLayout, ClientLayout, SuperOnly } from "@/components/AppShell";
 import Landing from "@/pages/public/Landing";
 import { Login, Register, ForgotPassword, ResetPassword } from "@/pages/public/Auth";
 import Privacy from "@/pages/public/Privacy";
+import PublicRadio from "@/pages/public/Radio";
 import Dashboard from "@/pages/admin/Dashboard";
 import Clients from "@/pages/admin/Clients";
 import Plans from "@/pages/admin/Plans";
@@ -39,6 +40,7 @@ export default function App() {
           <Route path="/esqueci-senha" element={<ForgotPassword />} />
           <Route path="/redefinir-senha" element={<ResetPassword />} />
           <Route path="/privacidade" element={<Privacy />} />
+          <Route path="/radio/:token" element={<PublicRadio />} />
           <Route path="/admin" element={<AdminLayout />}>
             <Route index element={<Dashboard />} />
             <Route path="clientes" element={<Clients />} />

@@ -290,6 +290,146 @@ async def radio_status(business_id: str | None = None, user=Depends(get_current_
             "current": cur if on_air else None, "playlist": pl}
 
 
+# ---------------- public radio (token-based, no login) ----------------
+PUBLIC_MEDIA_KINDS = {"music", "cover", "ad_audio", "radio_background"}
+
+
+async def resolve_public_business(token: str):
+    if not token or len(token) < 32:
+        raise HTTPException(404, "Rádio pública não encontrada")
+    business = await db.businesses.find_one({"radio_public_token": token}, P)
+    if not business or business.get("status") != "ativo":
+        raise HTTPException(404, "Rádio pública não encontrada")
+    allowed, subscription, reason = await subscription_access(business["id"])
+    if not allowed:
+        raise HTTPException(402, reason or "Rádio temporariamente indisponível")
+    return business
+
+
+async def public_file_is_playable(file_doc: dict, business_id: str) -> bool:
+    """Permite somente mídias ligadas à programação ativa desta estação."""
+    file_id = file_doc["id"]
+    kind = file_doc.get("kind")
+
+    if kind in ("music", "cover"):
+        playlist = await db.playlists.find_one({"active": True}, {"_id": 0, "items": 1}) or {}
+        track_ids = playlist.get("items") or []
+        if not track_ids:
+            return False
+        field = "file_id" if kind == "music" else "cover_file_id"
+        return bool(await db.tracks.find_one({
+            "id": {"$in": track_ids},
+            field: file_id,
+            "status": "ativa",
+        }, {"_id": 1}))
+
+    if kind == "ad_audio":
+        ads = await db.ads.find({
+            "audio_file_id": file_id,
+            "business_id": {"$in": [business_id, None]},
+            "status": {"$in": list(AD_PLAYABLE)},
+        }, P).to_list(100)
+        return any(ad_is_eligible(ad, local_now()) for ad in ads)
+
+    if kind == "radio_background":
+        return bool(await db.radio_background_music.find_one({
+            "file_id": file_id,
+            "status": "ativa",
+        }, {"_id": 1}))
+
+    return False
+
+
+def publicize_radio_item(item: dict, token: str) -> dict:
+    """Converte URLs internas em URLs públicas limitadas ao token da estação."""
+    if not isinstance(item, dict):
+        return item
+    out = dict(item)
+    for field in ("media_url", "cover_url"):
+        url = out.get(field)
+        if url:
+            file_id = str(url).rstrip("/").rsplit("/", 1)[-1]
+            out[field] = f"/api/public/radio/{token}/media/{file_id}"
+    if isinstance(out.get("background_music"), dict):
+        out["background_music"] = publicize_radio_item(out["background_music"], token)
+    return out
+
+
+@router.get("/public/radio/{token}")
+async def public_radio_info(token: str):
+    """Informações mínimas para abrir o player público, sem expor dados cadastrais."""
+    business = await resolve_public_business(token)
+    return {"name": business.get("name") or "Rádio", "available": True}
+
+
+@router.post("/public/radio/{token}/next")
+async def public_radio_next(token: str):
+    business = await resolve_public_business(token)
+    item = await advance(business["id"])
+    if not item:
+        state = await db.radio_states.find_one({"business_id": business["id"]}, P) or {}
+        if state.get("_wait_for_tracks_3h"):
+            raise HTTPException(
+                409,
+                "WAITING_TRACKS_3H: Todas as músicas disponíveis foram tocadas nas últimas 3 horas. A rádio tentará novamente."
+            )
+        raise HTTPException(409, "Programação vazia: nenhuma música ativa na playlist. Contate a MarkImagem.")
+    return publicize_radio_item(item, token)
+
+
+@router.get("/public/radio/{token}/ad-due")
+async def public_radio_ad_due(token: str):
+    business = await resolve_public_business(token)
+    dt = local_now()
+    rules = await get_rules(business["id"])
+    if rules.get("ads_paused"):
+        return {"due": False}
+
+    state = await db.radio_states.find_one({"business_id": business["id"]}, P) or {}
+    if int(state.get("songs_since_break", 0) or 0) < 1:
+        return {"due": False}
+
+    return {"due": bool(await eligible_ads(business["id"], dt))}
+
+
+@router.get("/public/radio/{token}/media/{file_id}")
+async def public_radio_media(token: str, file_id: str, request: Request):
+    business = await resolve_public_business(token)
+    file_doc = await db.files.find_one({"id": file_id, "is_deleted": False}, P)
+    if not file_doc or file_doc.get("kind") not in PUBLIC_MEDIA_KINDS:
+        raise HTTPException(404, "Arquivo não encontrado")
+    owner_business = file_doc.get("business_id")
+    if owner_business and owner_business != business["id"]:
+        raise HTTPException(403, "Arquivo não pertence a esta rádio")
+    if not await public_file_is_playable(file_doc, business["id"]):
+        raise HTTPException(404, "Mídia não faz parte da programação ativa desta rádio")
+    try:
+        data, content_type = await read_file(file_doc)
+    except Exception as e:
+        await log_error("public_media", f"{file_id}: {e}", business_id=business["id"])
+        raise HTTPException(503, "Áudio temporariamente indisponível")
+    size = len(data)
+    headers = {
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "no-store",
+        "Content-Disposition": "inline",
+        "X-Content-Type-Options": "nosniff",
+    }
+    range_header = request.headers.get("range")
+    if range_header and range_header.startswith("bytes="):
+        start_part, _, end_part = range_header[6:].partition("-")
+        try:
+            start = int(start_part) if start_part else 0
+            end = min(int(end_part) if end_part else size - 1, size - 1)
+        except ValueError:
+            raise HTTPException(416, "Intervalo inválido")
+        if start < 0 or end < start or start >= size:
+            return Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+        headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+        return Response(data[start:end + 1], status_code=206, media_type=content_type, headers=headers)
+    return Response(data, media_type=content_type, headers=headers)
+
+
 class RadioPresenceIn(BaseModel):
     playing: bool = False
     connection: str = Field(

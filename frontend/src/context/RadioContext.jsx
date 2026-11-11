@@ -44,7 +44,7 @@ function fadeAudioTo(audioElement, target, duration, timerRef) {
 }
 
 // Client-side transport for the server-side per-business programming engine.
-export function RadioProvider({ businessId = null, children, enableAdOverlap = false }) {
+export function RadioProvider({ businessId = null, publicToken = null, children, enableAdOverlap = false }) {
   const audio = useRef(null);
   const overlayAudio = useRef(null);
   const backgroundAudio = useRef(null);
@@ -164,6 +164,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
   }, [volume, adVolume]);
 
   useEffect(() => {
+    if (publicToken) return undefined;
     const sendPresence = (force = false) => {
       const timestamp = Date.now();
       if (!force && timestamp - lastPresenceAt.current < 15000) return;
@@ -191,11 +192,13 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       window.clearInterval(timer);
       player?.removeEventListener("timeupdate", onPlaybackProgress);
     };
-  }, [item, playing, conn]);
+  }, [item, playing, conn, publicToken]);
 
   const report = useCallback((type, message) => {
-    api.post("/radio/event", { type, message, business_id: businessId }).catch(() => {});
-  }, [businessId]);
+    if (!publicToken) {
+      api.post("/radio/event", { type, message, business_id: businessId }).catch(() => {});
+    }
+  }, [businessId, publicToken]);
 
   const startBackground = useCallback(async (track, options = {}) => {
     const bed = backgroundAudio.current;
@@ -363,9 +366,11 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       pendingNextRef.current = null;
 
       if (!data) {
-        const response = await api.post("/radio/next", null, {
-          params: businessId ? { business_id: businessId } : {},
-        });
+        const response = publicToken
+          ? await api.post(`/public/radio/${encodeURIComponent(publicToken)}/next`)
+          : await api.post("/radio/next", null, {
+              params: businessId ? { business_id: businessId } : {},
+            });
         data = response.data;
       }
 
@@ -500,7 +505,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
         }
       }, Math.min(15000, 1500 * retries.current));
     }
-  }, [businessId, report, volume, adVolume, enableAdOverlap, startBackground]);
+  }, [businessId, publicToken, report, volume, adVolume, enableAdOverlap, startBackground]);
   loadNextRef.current = loadNext;
 
   useEffect(() => {
@@ -654,11 +659,17 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       ) {
         overlayTriggeredRef.current = true;
         const params = businessId ? { business_id: businessId } : {};
+        const adDueRequest = publicToken
+          ? () => api.get(`/public/radio/${encodeURIComponent(publicToken)}/ad-due`)
+          : () => api.get("/radio/ad-due", { params });
+        const nextRequest = publicToken
+          ? () => api.post(`/public/radio/${encodeURIComponent(publicToken)}/next`)
+          : () => api.post("/radio/next", null, { params });
         const prefetchTask = (async () => {
           try {
-            const due = await api.get("/radio/ad-due", { params });
+            const due = await adDueRequest();
             if (!due.data?.due || itemRef.current !== current) return;
-            const response = await api.post("/radio/next", null, { params });
+            const response = await nextRequest();
             const ad = response.data;
             if (itemRef.current !== current) return;
             if (ad.type === "ad") {
@@ -760,7 +771,7 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
       overlay.removeEventListener("ended", onOverlayEnded);
       window.removeEventListener("online", onOnline);
     };
-  }, [loadNext, report, volume, adVolume, businessId, enableAdOverlap, startBackground, beginTailTransition, runTailTransition]);
+  }, [loadNext, report, volume, adVolume, businessId, publicToken, enableAdOverlap, startBackground, beginTailTransition, runTailTransition]);
 
   const play = async () => {
     wantPlay.current = true;
@@ -816,9 +827,14 @@ export function RadioProvider({ businessId = null, children, enableAdOverlap = f
     setConn("idle");
   };
   const toggle = () => (playing || conn === "connecting" || conn === "buffering" ? pause() : play());
+  const setMasterVolume = (value) => {
+    const normalized = Math.max(0, Math.min(1, Number(value) || 0));
+    setVolume(normalized);
+    setAdVolume(normalized);
+  };
 
   return (
-    <RadioCtx.Provider value={{ item, playing, conn, error, volume, setVolume, adVolume, setAdVolume, enableAdOverlap, toggle, play, pause, progress }}>
+    <RadioCtx.Provider value={{ item, playing, conn, error, volume, setVolume, adVolume, setAdVolume, setMasterVolume, enableAdOverlap, toggle, play, pause, progress }}>
       {children}
     </RadioCtx.Provider>
   );

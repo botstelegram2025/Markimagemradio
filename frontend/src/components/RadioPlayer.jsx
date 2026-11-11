@@ -36,6 +36,37 @@ export const PlayButton = ({ size = "lg" }) => {
   );
 };
 
+export function PublicRadioPlayer() {
+  const { volume, setMasterVolume } = useRadio();
+  return (
+    <main className="min-h-screen w-full bg-[#080c13] text-white flex items-center justify-center px-6">
+      <section className="w-full max-w-sm rounded-3xl border border-white/10 bg-[#0f1522] px-7 py-10 shadow-2xl">
+        <div className="flex flex-col items-center gap-9">
+          <PlayButton size="lg" />
+          <div className="flex w-full items-center gap-4">
+            <button
+              type="button"
+              onClick={() => setMasterVolume(volume > 0 ? 0 : 0.8)}
+              aria-label={volume > 0 ? "Silenciar rádio" : "Ativar som"}
+              className="shrink-0 text-slate-300 hover:text-white"
+            >
+              {volume > 0 ? <Volume2 className="h-6 w-6" /> : <VolumeX className="h-6 w-6" />}
+            </button>
+            <Slider
+              data-testid="public-radio-volume-slider"
+              value={[Math.round(volume * 100)]}
+              max={100}
+              step={1}
+              onValueChange={(values) => setMasterVolume(values[0] / 100)}
+              aria-label="Volume da rádio"
+            />
+          </div>
+        </div>
+      </section>
+    </main>
+  );
+}
+
 const VolumeControl = () => {
   const { volume, setVolume, adVolume, setAdVolume, enableAdOverlap } = useRadio();
 

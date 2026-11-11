@@ -46,6 +46,20 @@ export default function ClientBusiness() {
       toast.error(errMsg(err));
     }
   };
+  const publicRadioUrl = b?.radio_public_token
+    ? `${window.location.origin}/radio/${b.radio_public_token}`
+    : "";
+
+  const copyPublicRadioLink = async () => {
+    if (!publicRadioUrl) return;
+    try {
+      await navigator.clipboard.writeText(publicRadioUrl);
+      toast.success("Link público copiado");
+    } catch {
+      toast.error("Não foi possível copiar o link neste navegador");
+    }
+  };
+
   const uploadLogo = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -81,6 +95,36 @@ export default function ClientBusiness() {
               {b.logo_file_id ? <img src={fileUrl(b.logo_file_id)} alt="Logotipo" className="w-full h-full object-contain" /> : <span className="text-xs text-slate-500">Sem logo</span>}
             </div>
             <Input data-testid="business-logo-input" type="file" accept="image/png,image/jpeg,image/webp" onChange={uploadLogo} />
+          </Panel>
+          <Panel title="Link público da rádio">
+            <p className="text-sm text-slate-400 mb-3">
+              Compartilhe este endereço para qualquer pessoa ouvir sua rádio sem fazer login.
+            </p>
+            <Input
+              data-testid="public-radio-link"
+              readOnly
+              value={publicRadioUrl}
+              onFocus={(e) => e.target.select()}
+            />
+            <div className="flex flex-wrap gap-2 mt-3">
+              <Button
+                type="button"
+                data-testid="copy-public-radio-link-btn"
+                variant="secondary"
+                onClick={copyPublicRadioLink}
+              >
+                Copiar link
+              </Button>
+              <a
+                href={publicRadioUrl || undefined}
+                target="_blank"
+                rel="noreferrer"
+                aria-disabled={!publicRadioUrl}
+                className={`inline-flex items-center justify-center rounded-full px-4 py-2 text-sm font-medium border border-border ${publicRadioUrl ? "hover:bg-secondary" : "opacity-50 pointer-events-none"}`}
+              >
+                Abrir player
+              </a>
+            </div>
           </Panel>
           <Panel title="Segurança"><PasswordForm /></Panel>
           <Panel title="Meus dados (LGPD)">

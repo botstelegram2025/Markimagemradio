@@ -8,7 +8,7 @@ APP="/opt/markimagemradio-novo"
 DEPLOY_USER="markimagem-deploy"
 KEY_DIR="/home/$DEPLOY_USER/.ssh"
 KEY_FILE="$KEY_DIR/github_actions_ed25519"
-EXPECTED_DEPLOY_SCRIPT_BLOB="339fd1e62d6eb5658666ef6b94ec0b1aa4623554"
+EXPECTED_DEPLOY_SCRIPT_BLOB="8eecf4e6f6f7ab1f003b516d9806dc221047b2c6"
 GIT_DEPLOY_KEY="/root/.ssh/markimagemradio_deploy"
 
 test "$(id -u)" -eq 0 || {

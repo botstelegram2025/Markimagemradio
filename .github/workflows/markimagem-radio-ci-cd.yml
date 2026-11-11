@@ -33,6 +33,7 @@ jobs:
       - name: Validar scripts de administração
         run: |
           bash -n scripts/bootstrap-github-deploy.sh
+          bash -n scripts/update-github-deploy-executor.sh
           bash -n scripts/deploy-production-audio.sh
 
       - name: Preparar Python
@@ -81,6 +82,8 @@ jobs:
           mkdir -p release
           cp frontend/src/context/RadioContext.jsx release/
           cp frontend/src/context/audioTransition.js release/
+          cp backend/routes_admin.py release/
+          cp backend/routes_radio.py release/
           tar -czf release/build.tar.gz -C frontend build
 
       - name: Disponibilizar pacote para o deploy autorizado
@@ -152,10 +155,10 @@ jobs:
               echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
               exit 12
             fi
-            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"ci-build-artifact-20261110\"" /usr/local/sbin/markimagemradio-deploy; then
+            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"public-radio-backend-20261111\"" /usr/local/sbin/markimagemradio-deploy; then
               echo "OK: executor atualizado para receber o build pronto do GitHub Actions."
             else
-              echo "FALHA: executor antigo detectado. Reexecute o instalador atualizado uma vez na VPS."
+              echo "FALHA: executor antigo detectado. Execute scripts/update-github-deploy-executor.sh uma vez como root na VPS."
               exit 17
             fi
 
@@ -181,11 +184,10 @@ jobs:
             echo "[4/5] Verificando frontend..."
             check_service markimagemradio-frontend.service || exit 14
 
-            echo "[5/5] Verificando backend e Liquidsoap..."
+            echo "[5/5] Verificando somente os serviços da MarkImagem Rádio Web..."
             check_service markimagemradio-backend.service || exit 15
-            check_service markimagem-radio-liquidsoap.service || exit 16
 
-            echo "SUCESSO: SSH, permissões e três serviços confirmados. Nenhuma publicação foi realizada."
+            echo "SUCESSO: SSH, permissões, frontend e backend confirmados. Nenhum serviço antigo foi alterado."
           '
 
   deploy:
@@ -251,6 +253,8 @@ jobs:
           scp -P "$PORT" \
             release/RadioContext.jsx \
             release/audioTransition.js \
+            release/routes_admin.py \
+            release/routes_radio.py \
             release/build.tar.gz \
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 

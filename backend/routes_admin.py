@@ -3,6 +3,7 @@ import hmac
 import io
 import json
 import os
+import secrets
 from datetime import timedelta
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File
@@ -158,7 +159,19 @@ class BizIn(BaseModel):
 
 @router.get("/client/business")
 async def my_business(user=Depends(require_roles(ROLE_CLIENT))):
-    return await client_business(user)
+    biz = await client_business(user)
+    if not biz.get("radio_public_token"):
+        token = secrets.token_urlsafe(32)
+        await db.businesses.update_one(
+            {"id": biz["id"], "$or": [
+                {"radio_public_token": {"$exists": False}},
+                {"radio_public_token": None},
+                {"radio_public_token": ""},
+            ]},
+            {"$set": {"radio_public_token": token}},
+        )
+        biz = await db.businesses.find_one({"id": biz["id"]}, P)
+    return biz
 
 
 @router.put("/client/business")
