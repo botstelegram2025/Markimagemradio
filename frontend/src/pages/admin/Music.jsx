@@ -219,6 +219,9 @@ function BackgroundMusicLibrary() {
 
 function JingleLibrary() {
   const [data, setData] = useState(null);
+  const [clients, setClients] = useState([]);
+  const [selectedBusinessId, setSelectedBusinessId] = useState("");
+  const [settings, setSettings] = useState({ enabled: false, interval_songs: 3 });
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
 
@@ -231,35 +234,69 @@ function JingleLibrary() {
     }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+    api.get("/admin/clients")
+      .then((response) => setClients(response.data || []))
+      .catch((e) => toast.error(errMsg(e)));
+  }, [load]);
+
+  useEffect(() => {
+    if (!selectedBusinessId) {
+      setSettings({ enabled: false, interval_songs: 3 });
+      return;
+    }
+    let active = true;
+    api.get("/admin/radio/jingles/settings", {
+      params: { business_id: selectedBusinessId },
+    }).then((response) => {
+      if (active) setSettings(response.data);
+    }).catch((e) => {
+      if (active) toast.error(errMsg(e));
+    });
+    return () => { active = false; };
+  }, [selectedBusinessId]);
+
+  const saveSettings = async (patch) => {
+    if (!selectedBusinessId) {
+      toast.error("Selecione o cliente das vinhetas.");
+      return;
+    }
+    const payload = {
+      business_id: selectedBusinessId,
+      enabled: settings.enabled,
+      interval_songs: settings.interval_songs,
+      ...patch,
+    };
+    try {
+      const response = await api.put("/admin/radio/jingles/settings", payload);
+      setSettings(response.data);
+      toast.success("Programação de vinhetas atualizada para este cliente");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
 
   const upload = async (files) => {
     if (!files?.length) return;
+    if (!selectedBusinessId) {
+      toast.error("Selecione o cliente que receberá as vinhetas.");
+      return;
+    }
     const fd = new FormData();
+    fd.append("business_id", selectedBusinessId);
     Array.from(files).forEach((file) => fd.append("files", file));
     setBusy(true);
     setResult(null);
     try {
       const response = await api.post("/admin/radio/jingles/upload", fd, { timeout: 600000 });
       setResult(response.data);
-      toast.success(String(response.data.accepted) + " vinheta(s) adicionada(s)");
+      toast.success(String(response.data.accepted) + " vinheta(s) adicionada(s) ao cliente");
       await load();
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
       setBusy(false);
-    }
-  };
-
-  const toggleEnabled = async () => {
-    if (!data) return;
-    const enabled = !data.enabled;
-    try {
-      const response = await api.put("/admin/radio/jingles/settings", { enabled });
-      setData((current) => ({ ...current, enabled: response.data.enabled }));
-      toast.success(enabled ? "Vinhetas ativadas na programação" : "Vinhetas desativadas");
-    } catch (e) {
-      toast.error(errMsg(e));
     }
   };
 
@@ -273,31 +310,68 @@ function JingleLibrary() {
     }
   };
 
+  const setBusiness = async (jingle, businessId) => {
+    if (!businessId) return;
+    try {
+      await api.patch("/admin/radio/jingles/" + jingle.id, { business_id: businessId });
+      await load();
+      toast.success("Vinheta vinculada ao cliente selecionado");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const selectedClient = clients.find((client) => client.id === selectedBusinessId);
+
   return (
     <div className="space-y-6">
-      <Panel title="Banco independente de vinhetas">
-        <p className="text-sm text-slate-400 mb-4">
-          Cadastre vinhetas curtas em MP3. Elas ficam em uma biblioteca própria, separada das músicas e dos fundos dos anúncios.
-          Quando a opção estiver ativa, uma vinheta será inserida entre a música e o próximo anúncio elegível.
-        </p>
-        <div className="flex flex-wrap items-center gap-3">
+      <Panel title="Programação de vinhetas por cliente">
+        <div className="grid md:grid-cols-2 gap-4">
+          <Field label="Cliente da rádio">
+            <NativeSelect
+              testid="radio-jingles-client-select"
+              value={selectedBusinessId}
+              onChange={setSelectedBusinessId}
+            >
+              <option value="">Selecione um cliente</option>
+              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Inserir vinheta a cada">
+            <NativeSelect
+              testid="radio-jingles-interval-select"
+              value={String(settings.interval_songs)}
+              disabled={!selectedBusinessId}
+              onChange={(value) => saveSettings({ interval_songs: Number(value) })}
+            >
+              {[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((count) => (
+                <option key={count} value={count}>{count} {count === 1 ? "música" : "músicas"}</option>
+              ))}
+            </NativeSelect>
+          </Field>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 mt-4">
           <Button
             type="button"
             data-testid="radio-jingles-toggle-btn"
-            aria-pressed={Boolean(data?.enabled)}
-            disabled={!data}
-            variant={data?.enabled ? "default" : "secondary"}
-            onClick={toggleEnabled}
+            aria-pressed={Boolean(settings.enabled)}
+            disabled={!selectedBusinessId}
+            variant={settings.enabled ? "default" : "secondary"}
+            onClick={() => saveSettings({ enabled: !settings.enabled })}
           >
             <Radio className="w-4 h-4 mr-2" />
-            {data?.enabled ? "Vinhetas ativadas" : "Ativar vinhetas"}
+            {settings.enabled ? "Vinhetas ativadas para este cliente" : "Ativar vinhetas deste cliente"}
           </Button>
           <span className="text-xs text-slate-400">
-            {data?.enabled
-              ? "A próxima vinheta ativa entrará entre a música e o anúncio."
-              : "A programação seguirá diretamente da música para o anúncio."}
+            {selectedClient
+              ? settings.enabled
+                ? `Na rádio ${selectedClient.name}, a vinheta será a próxima peça após cada ${settings.interval_songs} ${settings.interval_songs === 1 ? "música" : "músicas"}, substituindo o anúncio daquele intervalo.`
+                : "As vinhetas deste cliente estão desativadas. Os anúncios elegíveis continuam seguindo a programação normal."
+              : "Selecione um cliente para configurar sua programação de vinhetas."}
           </span>
         </div>
+
         <div className="mt-5">
           <label className="relative inline-flex overflow-hidden">
             <input
@@ -305,15 +379,15 @@ function JingleLibrary() {
               multiple
               accept=".mp3,audio/mpeg"
               className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
-              disabled={busy}
+              disabled={busy || !selectedBusinessId}
               onChange={(e) => { upload(e.target.files); e.target.value = ""; }}
               data-testid="radio-jingles-upload-input"
             />
-            <span className={"inline-flex items-center h-10 px-4 rounded-md text-sm " + (busy ? "bg-secondary text-slate-500" : "bg-primary text-white cursor-pointer")}>
-              <Upload className="w-4 h-4 mr-2" />{busy ? "Enviando vinhetas…" : "Adicionar vinhetas MP3"}
+            <span className={"inline-flex items-center h-10 px-4 rounded-md text-sm " + (busy || !selectedBusinessId ? "bg-secondary text-slate-500" : "bg-primary text-white cursor-pointer")}>
+              <Upload className="w-4 h-4 mr-2" />{busy ? "Enviando vinhetas…" : "Adicionar vinhetas MP3 ao cliente"}
             </span>
           </label>
-          <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • duração de 1 a 60 segundos.</p>
+          <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • duração de 1 a 60 segundos. Cada arquivo pertence a um único cliente.</p>
         </div>
       </Panel>
 
@@ -325,9 +399,9 @@ function JingleLibrary() {
         </Panel>
       )}
 
-      <Panel title="Vinhetas cadastradas">
+      <Panel title="Biblioteca de vinhetas cadastradas">
         {!data ? <Loading /> : data.jingles.length === 0 ? <Empty>Nenhuma vinheta cadastrada.</Empty> : (
-          <Table cols={["Vinheta", "Duração", "Execuções", "Prévia", "Status", "Ações"]} testid="radio-jingles-table">
+          <Table cols={["Vinheta", "Cliente", "Duração", "Execuções", "Prévia", "Status", "Ações"]} testid="radio-jingles-table">
             {data.jingles.map((jingle) => (
               <tr key={jingle.id} data-testid={"radio-jingle-" + jingle.id}>
                 <Td>
@@ -335,6 +409,18 @@ function JingleLibrary() {
                     <p className="font-semibold truncate">{jingle.title}</p>
                     <p className="text-xs text-slate-500 truncate">{jingle.source_filename}</p>
                   </div>
+                </Td>
+                <Td>
+                  <NativeSelect
+                    className="h-8 min-w-36"
+                    value={jingle.business_id || ""}
+                    onChange={(value) => setBusiness(jingle, value)}
+                    testid={"radio-jingle-client-" + jingle.id}
+                  >
+                    <option value="">Sem cliente</option>
+                    {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+                  </NativeSelect>
+                  {jingle.business_name && <p className="text-[10px] text-slate-500 mt-1">{jingle.business_name}</p>}
                 </Td>
                 <Td className="font-mono text-xs">{fmtDur(jingle.duration)}</Td>
                 <Td>{jingle.play_count || 0}</Td>
