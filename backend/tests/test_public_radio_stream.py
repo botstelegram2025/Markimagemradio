@@ -15,6 +15,7 @@ TESTED_DEFINITIONS = {
     "select_music_track",
     "normalize_radio_jingle_interval",
     "should_insert_radio_jingle",
+    "should_play_ad_after_jingle",
     "music_fade_filter",
     "get_radio_broadcaster",
     "strip_mp3_metadata",
@@ -48,6 +49,7 @@ iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
 should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
+should_play_ad_after_jingle = test_namespace["should_play_ad_after_jingle"]
 normalize_radio_jingle_interval = test_namespace["normalize_radio_jingle_interval"]
 music_fade_filter = test_namespace["music_fade_filter"]
 select_music_track = test_namespace["select_music_track"]
@@ -261,7 +263,7 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(broadcaster.prefetched_sequence)
         self.assertIsNone(broadcaster.prefetch_task)
 
-    async def test_prefetched_jingle_is_consumed_as_the_next_break_item(self):
+    async def test_prefetched_jingle_keeps_the_same_interval_ad_for_playback_after_it(self):
         broadcaster = PublicRadioBroadcaster("public-token", "business-1")
         loop = asyncio.get_running_loop()
         task = loop.create_future()
@@ -280,9 +282,24 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
             "media_url": "/api/media/jingle-file",
         })
         self.assertEqual(jingle_audio, b"prepared-jingle")
-        # A scheduled jingle replaces the ad for this music interval.
-        self.assertIsNone(broadcaster.prefetched_sequence)
+        # The ad from this interval remains cached and is consumed next.
+        self.assertEqual(broadcaster.prefetched_sequence["ad_id"], "ad-1")
         self.assertIsNone(broadcaster.prefetch_task)
+
+        ad_audio = await broadcaster.load_item_audio({
+            "type": "ad",
+            "id": "ad-1",
+            "background_music": {"id": "bed-1"},
+            "media_url": "/api/media/ad-file",
+        })
+        self.assertEqual(ad_audio, b"prepared-ad-with-bed")
+        self.assertIsNone(broadcaster.prefetched_sequence)
+
+    def test_ad_is_scheduled_after_jingle_only_when_same_interval_has_eligible_ad(self):
+        self.assertTrue(should_play_ad_after_jingle("jingle", True))
+        self.assertFalse(should_play_ad_after_jingle("jingle", False))
+        self.assertFalse(should_play_ad_after_jingle("music", True))
+        self.assertFalse(should_play_ad_after_jingle("ad", True))
 
     def test_jingle_library_endpoints_are_separate_from_music_and_background_routes(self):
         expected = {
