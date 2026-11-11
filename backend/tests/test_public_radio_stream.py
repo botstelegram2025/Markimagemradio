@@ -31,7 +31,7 @@ test_namespace = {
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
     "RADIO_MUSIC_CUTOFF_SECONDS": 240.0,
     "RADIO_MUSIC_FADE_SECONDS": 1.5,
-    "RADIO_AD_BED_VOLUME": 0.12,
+    "RADIO_AD_BED_VOLUME": 0.06,
     "RADIO_BACKGROUND_FADE_IN_SECONDS": 1.5,
     "RADIO_BACKGROUND_TAIL_SECONDS": 6.0,
     "RADIO_BACKGROUND_CROSSFADE_SECONDS": 1.5,
@@ -153,15 +153,15 @@ class StationAudioTransitionTests(unittest.TestCase):
         self.assertIn("atrim=duration=180.000", graph)
         self.assertIn("afade=t=out:st=178.500:d=1.500", graph)
 
-    def test_ad_background_uses_the_existing_low_volume_balance(self):
+    def test_ad_background_uses_six_percent_of_voice_level(self):
         graph = build_station_ad_mix_filter(24)
-        self.assertIn("volume=0.120", graph)
+        self.assertIn("volume=0.060", graph)
         self.assertIn("amix=inputs=2:duration=first", graph)
 
     def test_background_rises_for_1_5_seconds_then_holds_for_six(self):
         graph = build_station_background_tail_filter(42.75)
         self.assertIn("atrim=start=42.750", graph)
-        self.assertIn("if(lt(t,1.5),0.120+(0.880*t/1.5),1.0)", graph)
+        self.assertIn("if(lt(t,1.5),0.060+(0.940*t/1.5),1.0)", graph)
 
     def test_background_crossfades_into_next_music_and_music_keeps_end_fade(self):
         graph = build_station_crossfade_filter(68.5, 300)
