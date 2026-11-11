@@ -1,10 +1,15 @@
+import asyncio
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
 from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from core import (db, now, now_iso, new_id, local_now, get_current_user, require_roles, STAFF, ROLE_CLIENT,
@@ -290,6 +295,288 @@ async def radio_status(business_id: str | None = None, user=Depends(get_current_
             "current": cur if on_air else None, "playlist": pl}
 
 
+
+
+# ---------------- one live timeline per public station ----------------
+PUBLIC_STREAM_CHUNK_SECONDS = 0.25
+PUBLIC_STREAM_QUEUE_CHUNKS = 64
+PUBLIC_RADIO_BROADCASTERS = {}
+
+
+def strip_mp3_metadata(data: bytes) -> bytes:
+    """Remove leading ID3v2 and trailing ID3v1 tags from an MP3 byte stream."""
+    start = 0
+    end = len(data)
+    if end >= 10 and data[:3] == b"ID3":
+        size_bytes = data[6:10]
+        if all(value < 0x80 for value in size_bytes):
+            tag_size = (
+                (size_bytes[0] << 21)
+                | (size_bytes[1] << 14)
+                | (size_bytes[2] << 7)
+                | size_bytes[3]
+            )
+            start = min(end, 10 + tag_size)
+    if end - start >= 128 and data[end - 128:end - 125] == b"TAG":
+        end -= 128
+    return data[start:end]
+
+
+def iter_mp3_stream_chunks(data: bytes, target_seconds: float = PUBLIC_STREAM_CHUNK_SECONDS):
+    """Yield MP3 frame-aligned chunks and their exact playback duration."""
+    data = strip_mp3_metadata(data)
+    cursor = 0
+    chunk = bytearray()
+    chunk_duration = 0.0
+    frame_count = 0
+
+    mpeg1_layer1 = [0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448]
+    mpeg1_layer2 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384]
+    mpeg1_layer3 = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320]
+    mpeg2_layer1 = [0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256]
+    mpeg2_layer23 = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160]
+    sample_rates = [44100, 48000, 32000]
+
+    while cursor + 4 <= len(data):
+        header = int.from_bytes(data[cursor:cursor + 4], "big")
+        if (header >> 21) != 0x7FF:
+            cursor += 1
+            continue
+
+        version = (header >> 19) & 0x3
+        layer = (header >> 17) & 0x3
+        bitrate_index = (header >> 12) & 0xF
+        sample_index = (header >> 10) & 0x3
+        padding = (header >> 9) & 0x1
+
+        if version == 1 or layer == 0 or bitrate_index in (0, 15) or sample_index == 3:
+            cursor += 1
+            continue
+
+        if version == 3:
+            bitrate_table = {
+                3: mpeg1_layer1,
+                2: mpeg1_layer2,
+                1: mpeg1_layer3,
+            }[layer]
+            sample_rate = sample_rates[sample_index]
+            samples_per_frame = 384 if layer == 3 else 1152
+        else:
+            bitrate_table = mpeg2_layer1 if layer == 3 else mpeg2_layer23
+            divisor = 2 if version == 2 else 4
+            sample_rate = sample_rates[sample_index] // divisor
+            samples_per_frame = 384 if layer == 3 else (1152 if layer == 2 else 576)
+
+        bitrate = bitrate_table[bitrate_index] * 1000
+        if layer == 3:
+            frame_length = int((12 * bitrate / sample_rate + padding) * 4)
+        elif layer == 1 and version != 3:
+            frame_length = int(72 * bitrate / sample_rate) + padding
+        else:
+            frame_length = int(144 * bitrate / sample_rate) + padding
+
+        if frame_length < 4 or cursor + frame_length > len(data):
+            break
+
+        frame = data[cursor:cursor + frame_length]
+        duration = samples_per_frame / sample_rate
+        if chunk and (
+            chunk_duration >= target_seconds
+            or chunk_duration + duration > target_seconds * 1.75
+        ):
+            yield bytes(chunk), chunk_duration
+            chunk = bytearray()
+            chunk_duration = 0.0
+            frame_count = 0
+
+        chunk.extend(frame)
+        chunk_duration += duration
+        frame_count += 1
+        cursor += frame_length
+
+    if chunk and frame_count:
+        yield bytes(chunk), chunk_duration
+
+
+def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
+    """Mix the voice with a quiet background bed, returning the original voice on failure."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not voice_data or not background_data:
+        return voice_data
+
+    with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
+        root = Path(temp_dir)
+        voice_path = root / "voice.mp3"
+        background_path = root / "background.mp3"
+        output_path = root / "mixed.mp3"
+        voice_path.write_bytes(voice_data)
+        background_path.write_bytes(background_data)
+        command = [
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(voice_path),
+            "-stream_loop", "-1", "-i", str(background_path),
+            "-filter_complex",
+            "[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voice];"
+            "[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=0.04[bed];"
+            "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]",
+            "-map", "[mix]", "-vn", "-ac", "2", "-ar", "44100",
+            "-c:a", "libmp3lame", "-b:a", "128k",
+            "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
+            "-f", "mp3", str(output_path),
+        ]
+        try:
+            result = subprocess.run(
+                command,
+                capture_output=True,
+                text=True,
+                timeout=45,
+                check=False,
+            )
+            if result.returncode == 0 and output_path.is_file():
+                mixed = output_path.read_bytes()
+                if mixed:
+                    return mixed
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return voice_data
+
+
+class PublicRadioBroadcaster:
+    """One server-side playlist cursor and one audio timeline shared by every listener."""
+
+    def __init__(self, token: str, business_id: str):
+        self.token = token
+        self.business_id = business_id
+        self.subscribers = set()
+        self.task = None
+        self.lock = asyncio.Lock()
+        self.stopped = False
+
+    async def subscribe(self):
+        queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
+        async with self.lock:
+            self.subscribers.add(queue)
+            if self.task is None or self.task.done():
+                self.stopped = False
+                self.task = asyncio.create_task(self.run())
+        return queue
+
+    async def unsubscribe(self, queue):
+        async with self.lock:
+            self.subscribers.discard(queue)
+
+    def broadcast(self, chunk):
+        for queue in tuple(self.subscribers):
+            try:
+                queue.put_nowait(chunk)
+            except asyncio.QueueFull:
+                # A slow client must not delay the station for everyone else.
+                self.subscribers.discard(queue)
+                while not queue.empty():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                try:
+                    queue.put_nowait(None)
+                except asyncio.QueueFull:
+                    pass
+
+    async def load_item_audio(self, item):
+        media_id = str(item.get("media_url") or "").rstrip("/").rsplit("/", 1)[-1]
+        file_doc = await db.files.find_one({"id": media_id, "is_deleted": False}, P)
+        if (
+            not file_doc
+            or file_doc.get("kind") not in PUBLIC_MEDIA_KINDS
+            or (file_doc.get("business_id") and file_doc.get("business_id") != self.business_id)
+            or not await public_file_is_playable(file_doc, self.business_id)
+        ):
+            raise RuntimeError("A faixa selecionada não está disponível para esta rádio.")
+        audio_data, _content_type = await read_file(file_doc)
+
+        if item.get("type") == "ad" and item.get("background_music"):
+            background_id = str(
+                item["background_music"].get("media_url") or ""
+            ).rstrip("/").rsplit("/", 1)[-1]
+            background_doc = await db.files.find_one(
+                {"id": background_id, "is_deleted": False}, P
+            )
+            if (
+                background_doc
+                and background_doc.get("kind") == "radio_background"
+                and (not background_doc.get("business_id") or background_doc.get("business_id") == self.business_id)
+                and await public_file_is_playable(background_doc, self.business_id)
+            ):
+                background_data, _background_type = await read_file(background_doc)
+                audio_data = await asyncio.to_thread(
+                    mix_public_ad_background, audio_data, background_data
+                )
+        return audio_data
+
+    async def run(self):
+        try:
+            while not self.stopped:
+                try:
+                    await resolve_public_business(self.token)
+                    # Only this station-wide task advances the shared programming cursor.
+                    item = await advance(self.business_id)
+                    if not item:
+                        await asyncio.sleep(5)
+                        continue
+
+                    audio_data = await self.load_item_audio(item)
+                    chunks = list(iter_mp3_stream_chunks(audio_data))
+                    if not chunks:
+                        raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
+
+                    loop = asyncio.get_running_loop()
+                    next_deadline = loop.time()
+                    for chunk, duration in chunks:
+                        if self.stopped:
+                            return
+                        self.broadcast(chunk)
+                        next_deadline += duration
+                        # Use an absolute media clock so scheduler wake-up
+                        # overhead does not accumulate as drift over a song.
+                        await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+                except HTTPException as exc:
+                    if exc.status_code in (402, 403, 404):
+                        self.stopped = True
+                        self.broadcast(None)
+                        return
+                    await asyncio.sleep(2)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:
+                    await log_error(
+                        "public_radio_broadcast",
+                        f"{self.business_id}: {exc}",
+                        business_id=self.business_id,
+                    )
+                    await asyncio.sleep(2)
+        finally:
+            async with self.lock:
+                if self.task is asyncio.current_task():
+                    self.task = None
+                    current_task = asyncio.current_task()
+                    shutting_down = bool(current_task and current_task.cancelling())
+                    if self.subscribers and not self.stopped and not shutting_down:
+                        self.task = asyncio.create_task(self.run())
+
+
+async def get_public_radio_broadcaster(token: str, business_id: str):
+    broadcaster = PUBLIC_RADIO_BROADCASTERS.get(business_id)
+    if broadcaster is None or broadcaster.token != token:
+        if broadcaster is not None:
+            broadcaster.stopped = True
+            broadcaster.broadcast(None)
+            if broadcaster.task and not broadcaster.task.done():
+                broadcaster.task.cancel()
+        broadcaster = PublicRadioBroadcaster(token, business_id)
+        PUBLIC_RADIO_BROADCASTERS[business_id] = broadcaster
+    return broadcaster
+
+
 # ---------------- public radio (token-based, no login) ----------------
 PUBLIC_MEDIA_KINDS = {"music", "cover", "ad_audio", "radio_background"}
 
@@ -364,17 +651,13 @@ async def public_radio_info(token: str):
 
 @router.post("/public/radio/{token}/next")
 async def public_radio_next(token: str):
-    business = await resolve_public_business(token)
-    item = await advance(business["id"])
-    if not item:
-        state = await db.radio_states.find_one({"business_id": business["id"]}, P) or {}
-        if state.get("_wait_for_tracks_3h"):
-            raise HTTPException(
-                409,
-                "WAITING_TRACKS_3H: Todas as músicas disponíveis foram tocadas nas últimas 3 horas. A rádio tentará novamente."
-            )
-        raise HTTPException(409, "Programação vazia: nenhuma música ativa na playlist. Contate a MarkImagem.")
-    return publicize_radio_item(item, token)
+    # Public listeners must never advance the station independently. The
+    # station-wide broadcaster is the only owner of the programming cursor.
+    await resolve_public_business(token)
+    raise HTTPException(
+        410,
+        "A rádio pública agora usa uma transmissão contínua compartilhada."
+    )
 
 
 @router.get("/public/radio/{token}/ad-due")
@@ -390,6 +673,36 @@ async def public_radio_ad_due(token: str):
         return {"due": False}
 
     return {"due": bool(await eligible_ads(business["id"], dt))}
+
+
+
+@router.get("/public/radio/{token}/live")
+async def public_radio_live(token: str):
+    """Um fluxo contínuo por estabelecimento, compartilhado e sincronizado entre ouvintes."""
+    business = await resolve_public_business(token)
+    broadcaster = await get_public_radio_broadcaster(token, business["id"])
+    queue = await broadcaster.subscribe()
+
+    async def stream():
+        try:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    return
+                yield chunk
+        finally:
+            await broadcaster.unsubscribe(queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store, no-transform",
+            "Content-Disposition": "inline",
+            "X-Accel-Buffering": "no",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/public/radio/{token}/media/{file_id}")

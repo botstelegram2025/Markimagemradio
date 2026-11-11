@@ -10,11 +10,42 @@ import {
   getMusicFadeStartSeconds,
   hasBackgroundTailElapsed,
 } from "./audioTransition";
-import {
-  registerMediaSessionActions,
-  setMediaSessionPlaybackState,
-  setPlaybackAudioSession,
-} from "./mobilePlayback";
+function setPlaybackAudioSession() {
+  try {
+    if (!navigator?.audioSession) return false;
+    navigator.audioSession.type = "playback";
+    return navigator.audioSession.type === "playback";
+  } catch {
+    return false;
+  }
+}
+
+function setMediaSessionPlaybackState(session, playing) {
+  try {
+    if (session) session.playbackState = playing ? "playing" : "paused";
+  } catch {
+    // Optional browser integration.
+  }
+}
+
+function registerMediaSessionActions(session, { onPlay, onPause } = {}) {
+  if (!session || typeof session.setActionHandler !== "function") return () => {};
+  const registered = [];
+  for (const [action, handler] of [["play", onPlay], ["pause", onPause], ["stop", onPause]]) {
+    if (typeof handler !== "function") continue;
+    try {
+      session.setActionHandler(action, handler);
+      registered.push(action);
+    } catch {
+      // Ignore unsupported Media Session actions.
+    }
+  }
+  return () => {
+    for (const action of registered) {
+      try { session.setActionHandler(action, null); } catch { /* optional API */ }
+    }
+  };
+}
 
 const RadioCtx = createContext(null);
 
@@ -86,6 +117,54 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
   const lastPresenceAt = useRef(0);
 
   useEffect(() => {
+    if (publicToken) {
+      // Public listeners attach to one server-driven stream. The browser keeps
+      // one media URL for the entire station; songs and ads never replace src.
+      const stream = new Audio();
+      stream.preload = "none";
+      stream.crossOrigin = "anonymous";
+      stream.src = mediaUrl(`/api/public/radio/${encodeURIComponent(publicToken)}/live`);
+      audio.current = stream;
+
+      const onPlaying = () => {
+        setItem({ type: "live", title: "Rádio ao vivo", artist: "MarkImagem Rádio Web" });
+        setConn("live");
+        setPlaying(true);
+        setError("");
+      };
+      const onWaiting = () => {
+        setConn("buffering");
+      };
+      const onPause = () => {
+        if (!wantPlay.current) {
+          setPlaying(false);
+          setConn("idle");
+        }
+      };
+      const onError = () => {
+        if (!wantPlay.current) return;
+        setPlaying(false);
+        setConn("reconnecting");
+        setError("Conexão interrompida. Tente tocar novamente.");
+      };
+
+      stream.addEventListener("playing", onPlaying);
+      stream.addEventListener("waiting", onWaiting);
+      stream.addEventListener("pause", onPause);
+      stream.addEventListener("error", onError);
+
+      return () => {
+        stream.removeEventListener("playing", onPlaying);
+        stream.removeEventListener("waiting", onWaiting);
+        stream.removeEventListener("pause", onPause);
+        stream.removeEventListener("error", onError);
+        stream.pause();
+        stream.removeAttribute("src");
+        stream.load();
+        audio.current = null;
+      };
+    }
+
     const a = new Audio();
     a.preload = "auto";
     a.crossOrigin = "use-credentials";
@@ -117,7 +196,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       background.pause();
       background.src = "";
     };
-  }, []);
+  }, [publicToken]);
 
   useEffect(() => {
     if (audio.current) {
@@ -817,12 +896,36 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
   }, [loadNext, report, volume, adVolume, businessId, publicToken, enableAdOverlap, startBackground, beginTailTransition, runTailTransition]);
 
   const play = useCallback(async () => {
-    // Safari/iOS exposes AudioSession on supported versions. Request the
-    // playback category so the OS treats this as continuous media playback.
     setPlaybackAudioSession();
     wantPlay.current = true;
     setError("");
     const a = audio.current;
+
+    if (publicToken) {
+      if (!a) return;
+      setConn("connecting");
+      try {
+        // This is the only play() call for the public stream. The server
+        // handles all playlist changes while this audio source remains fixed.
+        await a.play();
+        setConn("live");
+        setPlaying(true);
+        setItem({ type: "live", title: "Rádio ao vivo", artist: "MarkImagem Rádio Web" });
+        const session = typeof navigator !== "undefined" ? navigator.mediaSession : null;
+        if (session && typeof window.MediaMetadata === "function") {
+          session.metadata = new window.MediaMetadata({
+            title: "Rádio ao vivo",
+            artist: "MarkImagem Rádio Web",
+            album: "Transmissão ao vivo",
+          });
+        }
+      } catch {
+        setConn("error");
+        setPlaying(false);
+        setError("Não foi possível iniciar a transmissão. Verifique sua conexão e tente novamente.");
+      }
+      return;
+    }
     if (tailTransitionRef.current) {
       const transition = tailTransitionRef.current;
       const bed = backgroundAudio.current;
@@ -862,7 +965,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       }
     }
     loadNextRef.current?.();
-  }, [runTailTransition]);
+  }, [publicToken, runTailTransition]);
 
   const pause = useCallback(() => {
     wantPlay.current = false;
