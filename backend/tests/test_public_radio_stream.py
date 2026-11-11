@@ -146,12 +146,16 @@ class PublicRadioArchitectureTests(unittest.TestCase):
             node for node in broadcaster.body
             if isinstance(node, ast.AsyncFunctionDef) and node.name == "broadcast_program_item"
         )
-        program_calls = {
-            node.func.id
+        uses_simple_ad_mix = any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "to_thread"
+            and node.args
+            and isinstance(node.args[0], ast.Name)
+            and node.args[0].id == "render_public_ad_with_background"
             for node in ast.walk(program_method)
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-        }
-        self.assertIn("render_public_ad_with_background", program_calls)
+        )
+        self.assertTrue(uses_simple_ad_mix)
 
     def test_transition_gap_is_exactly_one_and_a_half_seconds(self):
         self.assertEqual(test_namespace["RADIO_TRANSITION_GAP_SECONDS"], 1.5)
