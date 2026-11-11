@@ -812,17 +812,17 @@ class PublicRadioBroadcaster:
             return None
 
     async def load_item_audio(self, item):
-        prepared = self.prefetched_sequence
-        if item.get("type") in ("jingle", "ad") and prepared is None and self.prefetch_task is not None:
+        if item.get("type") in ("jingle", "ad") and self.prefetch_task is not None:
+            # Always replace any older cached sequence with the result prepared
+            # for the currently running music item.
             task = self.prefetch_task
             self.prefetch_task = None
             try:
-                prepared = await task
+                self.prefetched_sequence = await task
             except asyncio.CancelledError:
                 raise
             except Exception:
-                prepared = None
-            self.prefetched_sequence = prepared
+                self.prefetched_sequence = None
 
         prepared = self.prefetched_sequence
         if item.get("type") == "jingle":
@@ -888,6 +888,7 @@ class PublicRadioBroadcaster:
 
                     audio_data = await self.load_item_audio(item)
                     if item.get("type") == "music":
+                        self.prefetched_sequence = None
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
                         self.prefetch_task = asyncio.create_task(
