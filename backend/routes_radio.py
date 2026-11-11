@@ -195,34 +195,86 @@ async def next_background_music(state):
     }
 
 
-async def radio_jingles_enabled():
-    settings = await db.radio_jingle_settings.find_one({"key": "global"}, P) or {}
-    return bool(settings.get("enabled", False))
+DEFAULT_RADIO_JINGLE_INTERVAL_SONGS = 3
 
 
-def should_insert_radio_jingle(songs_since_break, ads_available, enabled, already_inserted):
-    """A vinheta só entra uma vez, antes de um anúncio realmente disponível."""
+def normalize_radio_jingle_interval(value):
+    try:
+        interval = int(value)
+    except (TypeError, ValueError):
+        interval = DEFAULT_RADIO_JINGLE_INTERVAL_SONGS
+    return max(1, min(50, interval))
+
+
+async def get_radio_jingle_settings(business_id):
+    settings = await db.radio_jingle_settings.find_one(
+        {"business_id": business_id}, P
+    ) or {}
+    return {
+        "business_id": business_id,
+        "enabled": bool(settings.get("enabled", False)),
+        "interval_songs": normalize_radio_jingle_interval(
+            settings.get("interval_songs", DEFAULT_RADIO_JINGLE_INTERVAL_SONGS)
+        ),
+    }
+
+
+async def radio_jingles_enabled(business_id):
+    settings = await get_radio_jingle_settings(business_id)
+    return settings["enabled"]
+
+
+def should_insert_radio_jingle(songs_since_jingle, interval_songs, enabled, has_active_jingle):
+    """Indica se a próxima peça após a música deve ser uma vinheta deste cliente."""
     return bool(
-        int(songs_since_break or 0) >= 1
-        and ads_available
-        and enabled
-        and not already_inserted
+        enabled
+        and has_active_jingle
+        and int(songs_since_jingle or 0) >= normalize_radio_jingle_interval(interval_songs)
     )
 
 
-async def preview_next_radio_jingle(state):
-    rows = await db.radio_jingles.find({"status": "ativa"}, P).to_list(500)
+def should_play_ad_after_jingle(previous_item_type, pending_ad):
+    """Mantém o anúncio do intervalo pendente para tocar logo após a vinheta."""
+    return previous_item_type == "jingle" and bool(pending_ad)
+
+
+async def radio_break_due(business_id, state, rules, dt):
+    """Pré-consulta se a próxima peça após a música será vinheta ou anúncio."""
+    if (state.get("current") or {}).get("type") != "music":
+        return False
+
+    settings = await get_radio_jingle_settings(business_id)
+    active_jingles = await db.radio_jingles.find(
+        {"business_id": business_id, "status": "ativa"}, {"id": 1, "_id": 0}
+    ).to_list(500)
+    if should_insert_radio_jingle(
+        state.get("songs_since_jingle", 0),
+        settings["interval_songs"],
+        settings["enabled"],
+        bool(active_jingles),
+    ):
+        return True
+
+    if rules.get("ads_paused"):
+        return False
+    return bool(await eligible_ads(business_id, dt))
+
+
+async def preview_next_radio_jingle(state, business_id):
+    rows = await db.radio_jingles.find(
+        {"business_id": business_id, "status": "ativa"}, P
+    ).to_list(500)
     return choose_background_track(rows, state.get("last_jingle_id"))
 
 
-async def next_radio_jingle(state):
-    selected = await preview_next_radio_jingle(state)
+async def next_radio_jingle(state, business_id):
+    selected = await preview_next_radio_jingle(state, business_id)
     if not selected:
         return None
 
     state["last_jingle_id"] = selected["id"]
     await db.radio_jingles.update_one(
-        {"id": selected["id"]},
+        {"id": selected["id"], "business_id": business_id},
         {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
     )
     return {
@@ -238,39 +290,58 @@ async def advance(business_id, allow_recent_fallback=False):
     dt = local_now()
     rules = await get_rules(business_id)
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
-        {"business_id": business_id, "pos": 0, "songs_since_break": 0, "ad_queue": [], "recent_tracks": []}
+        {"business_id": business_id, "pos": 0, "songs_since_break": 0, "songs_since_jingle": 0,
+         "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
-    if state.get("sequence_version") != "music_ad_v1":
-        # Zera contadores e filas do modelo antigo apenas na primeira execução
-        # após a atualização, para iniciar com música e seguir o novo ciclo.
-        state["songs_since_break"] = 0
-        state["ad_queue"] = []
-        state["sequence_version"] = "music_ad_v1"
+
+    if state.get("sequence_version") != "music_jingle_interval_v2":
+        state["songs_since_jingle"] = 0
+        state["sequence_version"] = "music_jingle_interval_v2"
+
     item = None
+    previous_item = state.get("current") or {}
+    previous_type = previous_item.get("type")
 
-    # A sequência de cada estação é única: música -> vinheta opcional -> anúncio.
-    ad_due = int(state.get("songs_since_break", 0) or 0) >= 1
-    if ad_due and not rules.get("ads_paused"):
-        ads = await eligible_ads(business_id, dt)
-        if ads:
-            enabled = await radio_jingles_enabled()
-            if should_insert_radio_jingle(
-                state.get("songs_since_break"),
-                bool(ads),
-                enabled,
-                state.get("jingle_inserted_for_break", False),
-            ):
-                jingle = await next_radio_jingle(state)
-                if jingle:
-                    item = ("jingle", jingle)
-                    state["jingle_inserted_for_break"] = True
+    # O intervalo é decidido ao fim da música. Se houver vinheta programada,
+    # ela toca primeiro e o anúncio elegível do mesmo intervalo fica pendente.
+    if previous_type == "music":
+        state["pending_ad_after_jingle"] = False
+        ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
+        jingle_settings = await get_radio_jingle_settings(business_id)
+        active_jingles = await db.radio_jingles.find(
+            {"business_id": business_id, "status": "ativa"}, {"id": 1, "_id": 0}
+        ).to_list(500)
+        if should_insert_radio_jingle(
+            state.get("songs_since_jingle", 0),
+            jingle_settings["interval_songs"],
+            jingle_settings["enabled"],
+            bool(active_jingles),
+        ):
+            jingle = await next_radio_jingle(state, business_id)
+            if jingle:
+                item = ("jingle", jingle)
+                state["pending_ad_after_jingle"] = bool(ads)
+                state["songs_since_jingle"] = 0
+                state["songs_since_break"] = 0
 
-            if not item:
-                ad = select_next_ad(state, ads)
-                if ad:
-                    item = ("ad", ad)
-                    state["songs_since_break"] = 0
-                    state["jingle_inserted_for_break"] = False
+        # Se não houver vinheta para este intervalo, toca o anúncio normalmente.
+        if not item and ads:
+            ad = select_next_ad(state, ads)
+            if ad:
+                item = ("ad", ad)
+                state["songs_since_break"] = 0
+
+    # A vinheta não consome nem substitui o anúncio: ele é executado em seguida.
+    elif should_play_ad_after_jingle(
+        previous_type, state.get("pending_ad_after_jingle", False)
+    ):
+        state["pending_ad_after_jingle"] = False
+        if not rules.get("ads_paused"):
+            ads = await eligible_ads(business_id, dt)
+            ad = select_next_ad(state, ads)
+            if ad:
+                item = ("ad", ad)
+                state["songs_since_break"] = 0
 
     if not item:
         track, state = await next_track(
@@ -279,8 +350,8 @@ async def advance(business_id, allow_recent_fallback=False):
         )
         if track:
             item = ("music", track)
+            state["songs_since_jingle"] = int(state.get("songs_since_jingle", 0) or 0) + 1
             state["songs_since_break"] = 1
-            state["jingle_inserted_for_break"] = False
             state["recent_tracks"] = ([track["id"]] + state.get("recent_tracks", []))[:20]
 
     if not item:
@@ -357,18 +428,12 @@ async def radio_next(business_id: str | None = None, user=Depends(get_current_us
 
 @router.get("/radio/ad-due")
 async def radio_ad_due(business_id: str | None = None, user=Depends(get_current_user)):
-    """Consulta se há anúncio disponível após a música atual, sem consumir a fila."""
+    """Consulta se a próxima peça após a música será uma vinheta ou anúncio."""
     bid = await resolve_business(user, business_id)
     dt = local_now()
     rules = await get_rules(bid)
-    if rules.get("ads_paused"):
-        return {"due": False}
-
     state = await db.radio_states.find_one({"business_id": bid}, P) or {}
-    if int(state.get("songs_since_break", 0) or 0) < 1:
-        return {"due": False}
-
-    return {"due": bool(await eligible_ads(bid, dt))}
+    return {"due": await radio_break_due(bid, state, rules, dt)}
 
 
 @router.get("/radio/status")
@@ -390,37 +455,65 @@ async def radio_status(business_id: str | None = None, user=Depends(get_current_
 
 # ---------------- separate radio jingle library ----------------
 class RadioJingleStatusPatch(BaseModel):
-    status: str
+    status: str | None = None
+    business_id: str | None = None
 
 
 class RadioJingleSettingsPatch(BaseModel):
+    business_id: str
     enabled: bool
+    interval_songs: int = Field(default=3, ge=1, le=50)
 
 
 @router.get("/admin/radio/jingles")
 async def list_radio_jingles(user=Depends(require_roles(*STAFF))):
-    settings = await db.radio_jingle_settings.find_one({"key": "global"}, P) or {}
     jingles = await db.radio_jingles.find(
         {"status": {"$ne": "excluida"}}, P
     ).sort("created_at", -1).to_list(1000)
-    return {"enabled": bool(settings.get("enabled", False)), "jingles": jingles}
+    return {"jingles": jingles}
+
+
+@router.get("/admin/radio/jingles/settings")
+async def get_admin_radio_jingle_settings(business_id: str, user=Depends(require_roles(*STAFF))):
+    business = await db.businesses.find_one({"id": business_id}, P)
+    if not business:
+        raise HTTPException(404, "Cliente não encontrado.")
+    return await get_radio_jingle_settings(business_id)
 
 
 @router.put("/admin/radio/jingles/settings")
 async def update_radio_jingle_settings(body: RadioJingleSettingsPatch, user=Depends(require_roles(*STAFF))):
+    business = await db.businesses.find_one({"id": body.business_id}, P)
+    if not business:
+        raise HTTPException(404, "Cliente não encontrado.")
+    interval_songs = normalize_radio_jingle_interval(body.interval_songs)
+    settings = {
+        "business_id": body.business_id,
+        "enabled": body.enabled,
+        "interval_songs": interval_songs,
+        "updated_at": now_iso(),
+        "updated_by": user["id"],
+    }
     await db.radio_jingle_settings.update_one(
-        {"key": "global"},
-        {"$set": {"key": "global", "enabled": body.enabled, "updated_at": now_iso(),
-                  "updated_by": user["id"]}},
+        {"business_id": body.business_id},
+        {"$set": settings},
         upsert=True,
     )
-    await audit(user, "radio_jingles_toggle", "radio_jingle_settings", "global",
-                {"enabled": body.enabled})
-    return {"enabled": body.enabled}
+    await audit(user, "radio_jingles_settings_update", "radio_jingle_settings", body.business_id,
+                {"enabled": body.enabled, "interval_songs": interval_songs})
+    return {"business_id": body.business_id, "enabled": body.enabled, "interval_songs": interval_songs}
 
 
 @router.post("/admin/radio/jingles/upload")
-async def upload_radio_jingles(files: list[UploadFile] = File(...), user=Depends(require_roles(*STAFF))):
+async def upload_radio_jingles(
+    business_id: str = Form(...),
+    files: list[UploadFile] = File(...),
+    user=Depends(require_roles(*STAFF)),
+):
+    business_id = business_id.strip()
+    business = await db.businesses.find_one({"id": business_id}, P)
+    if not business:
+        raise HTTPException(400, "Selecione um cliente válido para as vinhetas.")
     if not files:
         raise HTTPException(400, "Selecione pelo menos um arquivo MP3.")
 
@@ -457,20 +550,21 @@ async def upload_radio_jingles(files: list[UploadFile] = File(...), user=Depends
 
                 sha1 = hashlib.sha1(data).hexdigest()
                 duplicate = await db.radio_jingles.find_one(
-                    {"sha1": sha1, "status": {"$ne": "excluida"}}, P
+                    {"sha1": sha1, "business_id": business_id, "status": {"$ne": "excluida"}}, P
                 )
                 if duplicate:
                     results.append({"file": filename, "status": "duplicate",
-                                    "jingle_id": duplicate["id"], "reason": "Vinheta já cadastrada."})
+                                    "jingle_id": duplicate["id"], "reason": "Vinheta já cadastrada para este cliente."})
                     continue
 
                 title = Path(filename).stem[:200]
                 stored = await store_file(
                     "radio_jingle", data, "audio/mpeg", "mp3",
-                    filename, uploaded_by=user["id"],
+                    filename, business_id, user["id"],
                 )
                 jingle = {
                     "id": new_id(), "title": title, "duration": duration,
+                    "business_id": business_id, "business_name": business.get("name", ""),
                     "file_id": stored["id"], "sha1": sha1,
                     "source_filename": filename, "status": "ativa", "play_count": 0,
                     "created_by": user["id"], "created_at": now_iso(),
@@ -494,7 +588,8 @@ async def upload_radio_jingles(files: list[UploadFile] = File(...), user=Depends
     duplicates = [result for result in results if result["status"] == "duplicate"]
     rejected = [result for result in results if result["status"] == "rejected"]
     await audit(user, "radio_jingle_upload", "radio_jingles", None, {
-        "accepted": accepted, "duplicates": len(duplicates), "rejected": len(rejected),
+        "business_id": business_id, "accepted": accepted,
+        "duplicates": len(duplicates), "rejected": len(rejected),
     })
     return {"accepted": accepted, "duplicates": duplicates, "rejected": rejected,
             "results": results}
@@ -502,19 +597,32 @@ async def upload_radio_jingles(files: list[UploadFile] = File(...), user=Depends
 
 @router.patch("/admin/radio/jingles/{jingle_id}")
 async def patch_radio_jingle(jingle_id: str, body: RadioJingleStatusPatch, user=Depends(require_roles(*STAFF))):
-    if body.status not in ("ativa", "pausada", "excluida"):
+    if body.status is None and body.business_id is None:
+        raise HTTPException(400, "Informe o status ou o cliente da vinheta.")
+    if body.status is not None and body.status not in ("ativa", "pausada", "excluida"):
         raise HTTPException(400, "Status inválido.")
 
     jingle = await db.radio_jingles.find_one({"id": jingle_id}, P)
     if not jingle:
         raise HTTPException(404, "Vinheta não encontrada.")
 
-    await db.radio_jingles.update_one(
-        {"id": jingle_id},
-        {"$set": {"status": body.status, "updated_at": now_iso()}},
-    )
-    await audit(user, "radio_jingle_update", "radio_jingles", jingle_id,
-                {"status": body.status})
+    updates = {"updated_at": now_iso()}
+    if body.status is not None:
+        updates["status"] = body.status
+    if body.business_id is not None:
+        business = await db.businesses.find_one({"id": body.business_id}, P)
+        if not business:
+            raise HTTPException(404, "Cliente não encontrado.")
+        updates["business_id"] = body.business_id
+        updates["business_name"] = business.get("name", "")
+        if jingle.get("file_id"):
+            await db.files.update_one(
+                {"id": jingle["file_id"]},
+                {"$set": {"business_id": body.business_id}},
+            )
+
+    await db.radio_jingles.update_one({"id": jingle_id}, {"$set": updates})
+    await audit(user, "radio_jingle_update", "radio_jingles", jingle_id, updates)
     return await db.radio_jingles.find_one({"id": jingle_id}, P)
 
 
@@ -663,6 +771,56 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
     return voice_data
 
 
+MUSIC_FADE_START_OFFSET_SECONDS = 2.0
+MUSIC_FADE_DURATION_SECONDS = 1.0
+
+
+def music_fade_filter(duration_seconds):
+    """Fade-out starts two seconds before track end and lasts exactly one second."""
+    try:
+        duration = float(duration_seconds)
+    except (TypeError, ValueError):
+        return None
+    if duration <= MUSIC_FADE_START_OFFSET_SECONDS:
+        return None
+    fade_start = max(0.0, duration - MUSIC_FADE_START_OFFSET_SECONDS)
+    return f"afade=t=out:st={fade_start:.3f}:d={MUSIC_FADE_DURATION_SECONDS:.3f}"
+
+
+def apply_music_fade_out(audio_data: bytes, duration_seconds) -> bytes:
+    """Apply the station-wide music fade; return original MP3 if FFmpeg fails."""
+    audio_filter = music_fade_filter(duration_seconds)
+    ffmpeg = shutil.which("ffmpeg")
+    if not audio_filter or not ffmpeg or not audio_data:
+        return audio_data
+
+    with tempfile.TemporaryDirectory(prefix="markimagem-music-fade-") as temp_dir:
+        root = Path(temp_dir)
+        input_path = root / "music.mp3"
+        output_path = root / "music-faded.mp3"
+        input_path.write_bytes(audio_data)
+        command = [
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(input_path),
+            "-af", audio_filter,
+            "-vn", "-ac", "2", "-ar", "44100",
+            "-c:a", "libmp3lame", "-b:a", "128k",
+            "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
+            "-f", "mp3", str(output_path),
+        ]
+        try:
+            result = subprocess.run(
+                command, capture_output=True, text=True, timeout=45, check=False
+            )
+            if result.returncode == 0 and output_path.is_file():
+                faded = output_path.read_bytes()
+                if faded:
+                    return faded
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return audio_data
+
+
 async def ensure_radio_broadcast_access(business_id):
     business = await db.businesses.find_one({"id": business_id}, P)
     if not business or business.get("status") != "ativo":
@@ -718,37 +876,33 @@ class PublicRadioBroadcaster:
                     pass
 
     async def prefetch_next_ad_audio(self):
-        """Prepara vinheta, locução e fundo musical durante a música atual."""
+        """Prepara a próxima vinheta ou anúncio do cliente durante a música atual."""
         try:
-            rules = await get_rules(self.business_id)
-            if rules.get("ads_paused"):
-                return None
-
             state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
-            songs_since_break = int(state.get("songs_since_break", 0) or 0)
-            if songs_since_break < 1:
+            if (state.get("current") or {}).get("type") != "music":
                 return None
 
-            ads = await eligible_ads(self.business_id, local_now())
-            ad = preview_next_ad(state, ads)
-            if not ad:
-                return None
+            settings = await get_radio_jingle_settings(self.business_id)
+            active_jingles = await db.radio_jingles.find(
+                {"business_id": self.business_id, "status": "ativa"}, P
+            ).to_list(500)
+            jingle_due = should_insert_radio_jingle(
+                state.get("songs_since_jingle", 0),
+                settings["interval_songs"],
+                settings["enabled"],
+                bool(active_jingles),
+            )
 
             prepared = {
-                "ad_id": ad["id"],
+                "ad_id": None,
                 "background_id": None,
                 "audio_data": None,
                 "jingle_id": None,
                 "jingle_audio_data": None,
             }
 
-            if should_insert_radio_jingle(
-                songs_since_break,
-                bool(ads),
-                await radio_jingles_enabled(),
-                state.get("jingle_inserted_for_break", False),
-            ):
-                selected_jingle = await preview_next_radio_jingle(state)
+            if jingle_due:
+                selected_jingle = await preview_next_radio_jingle(state, self.business_id)
                 if selected_jingle:
                     jingle_doc = await db.files.find_one(
                         {"id": selected_jingle.get("file_id"), "is_deleted": False}, P
@@ -756,12 +910,23 @@ class PublicRadioBroadcaster:
                     if (
                         jingle_doc
                         and jingle_doc.get("kind") == "radio_jingle"
+                        and jingle_doc.get("business_id") == self.business_id
                         and await public_file_is_playable(jingle_doc, self.business_id)
                     ):
                         jingle_data, _jingle_type = await read_file(jingle_doc)
                         prepared["jingle_id"] = selected_jingle["id"]
                         prepared["jingle_audio_data"] = jingle_data
 
+            rules = await get_rules(self.business_id)
+            if rules.get("ads_paused"):
+                return prepared if prepared["jingle_id"] else None
+
+            ads = await eligible_ads(self.business_id, local_now())
+            ad = preview_next_ad(state, ads)
+            if not ad:
+                return prepared if prepared["jingle_id"] else None
+
+            prepared["ad_id"] = ad["id"]
             voice_doc = await db.files.find_one(
                 {"id": ad.get("audio_file_id"), "is_deleted": False}, P
             )
@@ -831,6 +996,8 @@ class PublicRadioBroadcaster:
                 and prepared.get("jingle_id") == item.get("id")
                 and prepared.get("jingle_audio_data")
             ):
+                # Preserve the prefetched ad audio: it belongs to this same
+                # interval and will be consumed immediately after the jingle.
                 return prepared["jingle_audio_data"]
 
         if item.get("type") == "ad":
@@ -888,6 +1055,9 @@ class PublicRadioBroadcaster:
 
                     audio_data = await self.load_item_audio(item)
                     if item.get("type") == "music":
+                        audio_data = await asyncio.to_thread(
+                            apply_music_fade_out, audio_data, item.get("duration")
+                        )
                         self.prefetched_sequence = None
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
@@ -1001,6 +1171,7 @@ async def public_file_is_playable(file_doc: dict, business_id: str) -> bool:
     if kind == "radio_jingle":
         return bool(await db.radio_jingles.find_one({
             "file_id": file_id,
+            "business_id": business_id,
             "status": "ativa",
         }, {"_id": 1}))
 
@@ -1043,16 +1214,11 @@ async def public_radio_next(token: str):
 @router.get("/public/radio/{token}/ad-due")
 async def public_radio_ad_due(token: str):
     business = await resolve_public_business(token)
+    business_id = business["id"]
     dt = local_now()
-    rules = await get_rules(business["id"])
-    if rules.get("ads_paused"):
-        return {"due": False}
-
-    state = await db.radio_states.find_one({"business_id": business["id"]}, P) or {}
-    if int(state.get("songs_since_break", 0) or 0) < 1:
-        return {"due": False}
-
-    return {"due": bool(await eligible_ads(business["id"], dt))}
+    rules = await get_rules(business_id)
+    state = await db.radio_states.find_one({"business_id": business_id}, P) or {}
+    return {"due": await radio_break_due(business_id, state, rules, dt)}
 
 
 

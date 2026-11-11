@@ -1,5 +1,6 @@
 export const MUSIC_CUTOFF_SECONDS = 240;
-export const MUSIC_END_FADE_MS = 1500;
+export const MUSIC_END_FADE_MS = 1000;
+export const MUSIC_FADE_START_OFFSET_SECONDS = 2;
 export const BACKGROUND_TAIL_MS = 6000;
 export const BACKGROUND_FADE_IN_MS = 1500;
 export const BACKGROUND_CROSSFADE_MS = 1500;
@@ -13,7 +14,7 @@ export function getMusicPlaybackEndSeconds(durationSeconds) {
 export function getMusicFadeStartSeconds(durationSeconds) {
   const endSeconds = getMusicPlaybackEndSeconds(durationSeconds);
   if (endSeconds === null) return null;
-  return Math.max(0, endSeconds - MUSIC_END_FADE_MS / 1000);
+  return Math.max(0, endSeconds - MUSIC_FADE_START_OFFSET_SECONDS);
 }
 
 export function getMusicEndFadeProgress(currentTimeSeconds, durationSeconds) {
@@ -21,7 +22,7 @@ export function getMusicEndFadeProgress(currentTimeSeconds, durationSeconds) {
   const endSeconds = getMusicPlaybackEndSeconds(durationSeconds);
   const startSeconds = getMusicFadeStartSeconds(durationSeconds);
   if (endSeconds === null || startSeconds === null) return 0;
-  const fadeSeconds = endSeconds - startSeconds;
+  const fadeSeconds = MUSIC_END_FADE_MS / 1000;
   if (fadeSeconds <= 0) return currentTimeSeconds >= endSeconds ? 1 : 0;
   return Math.max(0, Math.min(1, (currentTimeSeconds - startSeconds) / fadeSeconds));
 }

@@ -13,7 +13,10 @@ TESTED_DEFINITIONS = {
     "select_next_ad",
     "preview_next_ad",
     "select_music_track",
+    "normalize_radio_jingle_interval",
     "should_insert_radio_jingle",
+    "should_play_ad_after_jingle",
+    "music_fade_filter",
     "get_radio_broadcaster",
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
@@ -33,6 +36,9 @@ test_namespace = {
     "PUBLIC_STREAM_CHUNK_SECONDS": 0.25,
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
     "PUBLIC_RADIO_BROADCASTERS": {},
+    "DEFAULT_RADIO_JINGLE_INTERVAL_SONGS": 3,
+    "MUSIC_FADE_START_OFFSET_SECONDS": 2.0,
+    "MUSIC_FADE_DURATION_SECONDS": 1.0,
     "take_next_eligible_track": take_next_eligible_track,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
@@ -43,6 +49,9 @@ iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
 should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
+should_play_ad_after_jingle = test_namespace["should_play_ad_after_jingle"]
+normalize_radio_jingle_interval = test_namespace["normalize_radio_jingle_interval"]
+music_fade_filter = test_namespace["music_fade_filter"]
 select_music_track = test_namespace["select_music_track"]
 
 
@@ -134,12 +143,31 @@ class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
         self.assertIsNot(first, second)
         self.assertEqual(len(test_namespace["PUBLIC_RADIO_BROADCASTERS"]), 2)
 
-    def test_jingle_is_inserted_once_only_when_an_ad_is_due_and_feature_is_enabled(self):
-        self.assertTrue(should_insert_radio_jingle(1, True, True, False))
-        self.assertFalse(should_insert_radio_jingle(0, True, True, False))
-        self.assertFalse(should_insert_radio_jingle(1, False, True, False))
-        self.assertFalse(should_insert_radio_jingle(1, True, False, False))
-        self.assertFalse(should_insert_radio_jingle(1, True, True, True))
+    def test_jingle_uses_the_customer_song_interval_and_is_independent_of_ads(self):
+        self.assertTrue(should_insert_radio_jingle(3, 3, True, True))
+        self.assertFalse(should_insert_radio_jingle(2, 3, True, True))
+        self.assertTrue(should_insert_radio_jingle(1, 1, True, True))
+        self.assertFalse(should_insert_radio_jingle(3, 3, False, True))
+        self.assertFalse(should_insert_radio_jingle(3, 3, True, False))
+        self.assertEqual(normalize_radio_jingle_interval(0), 1)
+        self.assertEqual(normalize_radio_jingle_interval(99), 50)
+
+    def test_music_fade_starts_two_seconds_before_end_and_lasts_one_second(self):
+        self.assertEqual(
+            music_fade_filter(200),
+            "afade=t=out:st=198.000:d=1.000",
+        )
+        self.assertEqual(music_fade_filter(3), "afade=t=out:st=1.000:d=1.000")
+        self.assertIsNone(music_fade_filter(2))
+        self.assertIsNone(music_fade_filter(None))
+
+    def test_jingle_query_is_scoped_to_the_station_business(self):
+        preview = next(
+            node for node in ROUTES_TREE.body
+            if isinstance(node, ast.AsyncFunctionDef)
+            and node.name == "preview_next_radio_jingle"
+        )
+        self.assertIn("business_id", ast.unparse(preview))
 
     def test_both_authenticated_and_public_endpoints_use_the_same_broadcaster_factory(self):
         endpoint_names = {"authenticated_radio_live", "public_radio_live"}
@@ -226,16 +254,16 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
         broadcaster.prefetch_task = task
 
         audio = await broadcaster.load_item_audio({
-            "type": "jingle",
-            "id": "new-jingle",
-            "media_url": "/api/media/new-jingle-file",
+            "type": "ad",
+            "id": "new-ad",
+            "media_url": "/api/media/new-ad-file",
         })
 
-        self.assertEqual(audio, b"new-jingle-audio")
-        self.assertEqual(broadcaster.prefetched_sequence["ad_id"], "new-ad")
+        self.assertEqual(audio, b"new-ad-audio")
+        self.assertIsNone(broadcaster.prefetched_sequence)
         self.assertIsNone(broadcaster.prefetch_task)
 
-    async def test_prefetched_jingle_and_ad_are_reused_across_the_break(self):
+    async def test_prefetched_jingle_keeps_the_same_interval_ad_for_playback_after_it(self):
         broadcaster = PublicRadioBroadcaster("public-token", "business-1")
         loop = asyncio.get_running_loop()
         task = loop.create_future()
@@ -254,17 +282,24 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
             "media_url": "/api/media/jingle-file",
         })
         self.assertEqual(jingle_audio, b"prepared-jingle")
-        self.assertIsNotNone(broadcaster.prefetched_sequence)
+        # The ad from this interval remains cached and is consumed next.
+        self.assertEqual(broadcaster.prefetched_sequence["ad_id"], "ad-1")
+        self.assertIsNone(broadcaster.prefetch_task)
 
         ad_audio = await broadcaster.load_item_audio({
             "type": "ad",
             "id": "ad-1",
             "background_music": {"id": "bed-1"},
-            "media_url": "/api/media/voice-file",
+            "media_url": "/api/media/ad-file",
         })
         self.assertEqual(ad_audio, b"prepared-ad-with-bed")
         self.assertIsNone(broadcaster.prefetched_sequence)
-        self.assertIsNone(broadcaster.prefetch_task)
+
+    def test_ad_is_scheduled_after_jingle_only_when_same_interval_has_eligible_ad(self):
+        self.assertTrue(should_play_ad_after_jingle("jingle", True))
+        self.assertFalse(should_play_ad_after_jingle("jingle", False))
+        self.assertFalse(should_play_ad_after_jingle("music", True))
+        self.assertFalse(should_play_ad_after_jingle("ad", True))
 
     def test_jingle_library_endpoints_are_separate_from_music_and_background_routes(self):
         expected = {
