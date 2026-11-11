@@ -398,53 +398,188 @@ def iter_mp3_stream_chunks(data: bytes, target_seconds: float = PUBLIC_STREAM_CH
         yield bytes(chunk), chunk_duration
 
 
-def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
-    """Mix the voice with a quiet background bed, returning the original voice on failure."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg or not voice_data or not background_data:
-        return voice_data
+RADIO_MUSIC_CUTOFF_SECONDS = 240.0
+RADIO_MUSIC_FADE_SECONDS = 1.5
+RADIO_AD_BED_VOLUME = 0.12
+RADIO_BACKGROUND_FADE_IN_SECONDS = 1.5
+RADIO_BACKGROUND_TAIL_SECONDS = 6.0
+RADIO_BACKGROUND_CROSSFADE_SECONDS = 1.5
+RADIO_SAMPLE_RATE = 44100
 
-    with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
+
+def probe_radio_audio_duration(audio_data: bytes):
+    """Return the media duration using FFprobe, or None when unavailable."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe or not audio_data:
+        return None
+    with tempfile.TemporaryDirectory(prefix="markimagem-radio-probe-") as temp_dir:
+        source_path = Path(temp_dir) / "source-audio"
+        source_path.write_bytes(audio_data)
+        try:
+            result = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", str(source_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            duration = float((result.stdout or "").strip())
+            return duration if duration > 0 else None
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+
+def build_station_music_filter(duration_seconds: float):
+    """Cut music at four minutes and fade its final 1.5 seconds."""
+    duration = max(0.1, min(float(duration_seconds), RADIO_MUSIC_CUTOFF_SECONDS))
+    fade_duration = min(RADIO_MUSIC_FADE_SECONDS, duration)
+    fade_start = max(0.0, duration - fade_duration)
+    return (
+        "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"atrim=duration={duration:.3f},asetpts=PTS-STARTPTS,"
+        f"afade=t=out:st={fade_start:.3f}:d={fade_duration:.3f}:curve=tri[out]"
+    )
+
+
+def build_station_ad_mix_filter(duration_seconds: float):
+    """Keep voice at unity and background music at the former 12% bed balance."""
+    duration = max(0.1, float(duration_seconds))
+    return (
+        "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[voice];"
+        "[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"volume={RADIO_AD_BED_VOLUME:.3f}[bed];"
+        "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+        f"atrim=duration={duration:.3f},asetpts=PTS-STARTPTS[out]"
+    )
+
+
+def build_station_background_tail_filter(offset_seconds: float):
+    """Resume the ad's looping bed, raise it over 1.5s, then hold for six seconds."""
+    offset = max(0.0, float(offset_seconds))
+    return (
+        f"[0:a]atrim=start={offset:.3f},asetpts=PTS-STARTPTS,"
+        "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        f"volume='if(lt(t,1.5),{RADIO_AD_BED_VOLUME:.3f}+({1 - RADIO_AD_BED_VOLUME:.3f}*t/1.5),1.0)':eval=frame[out]"
+    )
+
+
+def build_station_crossfade_filter(background_offset: float, music_duration: float):
+    """Crossfade the resumed bed into the next song, then preserve its final fade-out."""
+    offset = max(0.0, float(background_offset))
+    duration = max(0.1, min(float(music_duration), RADIO_MUSIC_CUTOFF_SECONDS))
+    crossfade = min(RADIO_BACKGROUND_CROSSFADE_SECONDS, duration)
+    remainder = max(0.0, duration - crossfade)
+    fade_duration = min(RADIO_MUSIC_FADE_SECONDS, remainder)
+    fade_start = max(0.0, remainder - fade_duration)
+    return (
+        f"[0:a]atrim=start={offset:.3f},asetpts=PTS-STARTPTS,"
+        "aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[bed];"
+        "[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+        "asplit=2[music_head_src][music_rest_src];"
+        f"[music_head_src]atrim=duration={crossfade:.3f},asetpts=PTS-STARTPTS[music_head];"
+        f"[bed][music_head]acrossfade=d={crossfade:.3f}:c1=tri:c2=tri[xfade];"
+        f"[music_rest_src]atrim=start={crossfade:.3f}:duration={remainder:.3f},"
+        "asetpts=PTS-STARTPTS,"
+        f"afade=t=out:st={fade_start:.3f}:d={fade_duration:.3f}:curve=tri[music_tail];"
+        "[xfade][music_tail]concat=n=2:v=0:a=1[out]"
+    )
+
+
+def render_station_audio(inputs, input_options, filter_graph, duration_seconds, timeout=120):
+    """Render an MP3 segment with FFmpeg; return None if rendering is unavailable."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg or not inputs or any(not data for data in inputs):
+        return None
+
+    with tempfile.TemporaryDirectory(prefix="markimagem-radio-mix-") as temp_dir:
         root = Path(temp_dir)
-        voice_path = root / "voice.mp3"
-        background_path = root / "background.mp3"
-        output_path = root / "mixed.mp3"
-        voice_path.write_bytes(voice_data)
-        background_path.write_bytes(background_data)
-        command = [
-            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-            "-i", str(voice_path),
-            "-stream_loop", "-1", "-i", str(background_path),
-            "-filter_complex",
-            "[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voice];"
-            "[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=0.04[bed];"
-            "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]",
-            "-map", "[mix]", "-vn", "-ac", "2", "-ar", "44100",
+        output_path = root / "rendered.mp3"
+        command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y"]
+        for index, audio_data in enumerate(inputs):
+            input_path = root / f"input-{index}.audio"
+            input_path.write_bytes(audio_data)
+            options = input_options[index] if index < len(input_options) else []
+            command.extend(options)
+            command.extend(["-i", str(input_path)])
+
+        command.extend([
+            "-filter_complex", filter_graph,
+            "-map", "[out]", "-vn",
+            "-ar", str(RADIO_SAMPLE_RATE), "-ac", "2",
             "-c:a", "libmp3lame", "-b:a", "128k",
             "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
-            "-f", "mp3", str(output_path),
-        ]
+        ])
+        if duration_seconds is not None:
+            command.extend(["-t", f"{max(0.1, float(duration_seconds)):.3f}"])
+        command.extend(["-f", "mp3", str(output_path)])
+
         try:
             result = subprocess.run(
                 command,
                 capture_output=True,
                 text=True,
-                timeout=45,
+                timeout=timeout,
                 check=False,
             )
             if result.returncode == 0 and output_path.is_file():
-                mixed = output_path.read_bytes()
-                if mixed:
-                    return mixed
+                rendered = output_path.read_bytes()
+                return rendered or None
         except (OSError, subprocess.SubprocessError):
             pass
-    return voice_data
+    return None
+
+
+def render_station_music(audio_data: bytes, duration_seconds: float):
+    duration = max(0.1, min(float(duration_seconds), RADIO_MUSIC_CUTOFF_SECONDS))
+    return render_station_audio(
+        [audio_data], [[]], build_station_music_filter(duration), duration
+    )
+
+
+def render_station_ad_with_background(voice_data: bytes, background_data: bytes, duration_seconds: float):
+    duration = max(0.1, float(duration_seconds))
+    return render_station_audio(
+        [voice_data, background_data],
+        [[], ["-stream_loop", "-1"]],
+        build_station_ad_mix_filter(duration),
+        duration,
+    )
+
+
+def render_station_background_tail(background_data: bytes, offset_seconds: float):
+    duration = RADIO_BACKGROUND_FADE_IN_SECONDS + RADIO_BACKGROUND_TAIL_SECONDS
+    return render_station_audio(
+        [background_data],
+        [["-stream_loop", "-1"]],
+        build_station_background_tail_filter(offset_seconds),
+        duration,
+    )
+
+
+def render_station_music_crossfade(
+    background_data: bytes,
+    background_offset: float,
+    music_data: bytes,
+    music_duration: float,
+):
+    duration = max(0.1, min(float(music_duration), RADIO_MUSIC_CUTOFF_SECONDS))
+    if duration <= RADIO_BACKGROUND_CROSSFADE_SECONDS:
+        return render_station_music(music_data, duration)
+    return render_station_audio(
+        [background_data, music_data],
+        [["-stream_loop", "-1"], []],
+        build_station_crossfade_filter(background_offset, duration),
+        duration,
+    )
 
 
 class PublicRadioBroadcaster:
-    """One server-side playlist cursor and one audio timeline shared by every listener."""
+    """One server-side programming cursor and audio timeline shared by all station listeners."""
 
-    def __init__(self, token: str, business_id: str):
+    def __init__(self, token: str | None, business_id: str):
         self.token = token
         self.business_id = business_id
         self.subscribers = set()
@@ -482,6 +617,20 @@ class PublicRadioBroadcaster:
                 except asyncio.QueueFull:
                     pass
 
+    async def broadcast_audio(self, audio_data: bytes):
+        chunks = list(iter_mp3_stream_chunks(audio_data))
+        if not chunks:
+            raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
+        loop = asyncio.get_running_loop()
+        next_deadline = loop.time()
+        for chunk, duration in chunks:
+            if self.stopped:
+                return
+            self.broadcast(chunk)
+            next_deadline += duration
+            # One absolute clock prevents scheduler overhead from accumulating as drift.
+            await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+
     async def load_item_audio(self, item):
         media_id = str(item.get("media_url") or "").rstrip("/").rsplit("/", 1)[-1]
         file_doc = await db.files.find_one({"id": media_id, "is_deleted": False}, P)
@@ -492,8 +641,18 @@ class PublicRadioBroadcaster:
             or not await public_file_is_playable(file_doc, self.business_id)
         ):
             raise RuntimeError("A faixa selecionada não está disponível para esta rádio.")
-        audio_data, _content_type = await read_file(file_doc)
 
+        audio_data, _content_type = await read_file(file_doc)
+        duration = await asyncio.to_thread(probe_radio_audio_duration, audio_data)
+        if not duration:
+            try:
+                duration = float(item.get("duration") or 0)
+            except (TypeError, ValueError):
+                duration = 0
+        if duration <= 0:
+            raise RuntimeError("Não foi possível identificar a duração do áudio selecionado.")
+
+        background_data = None
         if item.get("type") == "ad" and item.get("background_music"):
             background_id = str(
                 item["background_music"].get("media_url") or ""
@@ -508,37 +667,77 @@ class PublicRadioBroadcaster:
                 and await public_file_is_playable(background_doc, self.business_id)
             ):
                 background_data, _background_type = await read_file(background_doc)
-                audio_data = await asyncio.to_thread(
-                    mix_public_ad_background, audio_data, background_data
-                )
-        return audio_data
+
+        return strip_mp3_metadata(audio_data), duration, background_data
 
     async def run(self):
+        pending_background = None
         try:
             while not self.stopped:
                 try:
-                    await resolve_public_business(self.token)
+                    await resolve_radio_business(self.business_id)
                     # Only this station-wide task advances the shared programming cursor.
                     item = await advance(self.business_id)
                     if not item:
                         await asyncio.sleep(5)
                         continue
 
-                    audio_data = await self.load_item_audio(item)
-                    chunks = list(iter_mp3_stream_chunks(audio_data))
-                    if not chunks:
-                        raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
+                    raw_audio, duration, background_data = await self.load_item_audio(item)
+                    audio_data = raw_audio
 
-                    loop = asyncio.get_running_loop()
-                    next_deadline = loop.time()
-                    for chunk, duration in chunks:
-                        if self.stopped:
-                            return
-                        self.broadcast(chunk)
-                        next_deadline += duration
-                        # Use an absolute media clock so scheduler wake-up
-                        # overhead does not accumulate as drift over a song.
-                        await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+                    if item.get("type") == "music":
+                        if pending_background:
+                            transition = pending_background
+                            rendered = await asyncio.to_thread(
+                                render_station_music_crossfade,
+                                transition["audio"],
+                                transition["offset"],
+                                raw_audio,
+                                min(duration, RADIO_MUSIC_CUTOFF_SECONDS),
+                            )
+                            pending_background = None
+                        else:
+                            rendered = None
+                        if rendered is None:
+                            rendered = await asyncio.to_thread(
+                                render_station_music,
+                                raw_audio,
+                                min(duration, RADIO_MUSIC_CUTOFF_SECONDS),
+                            )
+                        audio_data = rendered or raw_audio
+                        await self.broadcast_audio(audio_data)
+                        continue
+
+                    if item.get("type") == "ad":
+                        tail_audio = None
+                        if background_data:
+                            mixed = await asyncio.to_thread(
+                                render_station_ad_with_background,
+                                raw_audio,
+                                background_data,
+                                duration,
+                            )
+                            if mixed:
+                                audio_data = mixed
+                                tail_audio = await asyncio.to_thread(
+                                    render_station_background_tail,
+                                    background_data,
+                                    duration,
+                                )
+
+                        await self.broadcast_audio(audio_data)
+                        if tail_audio:
+                            await self.broadcast_audio(tail_audio)
+                            pending_background = {
+                                "audio": background_data,
+                                "offset": duration + RADIO_BACKGROUND_FADE_IN_SECONDS + RADIO_BACKGROUND_TAIL_SECONDS,
+                            }
+                        else:
+                            pending_background = None
+                        continue
+
+                    await self.broadcast_audio(audio_data)
+
                 except HTTPException as exc:
                     if exc.status_code in (402, 403, 404):
                         self.stopped = True
@@ -549,7 +748,7 @@ class PublicRadioBroadcaster:
                     raise
                 except Exception as exc:
                     await log_error(
-                        "public_radio_broadcast",
+                        "radio_broadcast",
                         f"{self.business_id}: {exc}",
                         business_id=self.business_id,
                     )
@@ -564,17 +763,56 @@ class PublicRadioBroadcaster:
                         self.task = asyncio.create_task(self.run())
 
 
-async def get_public_radio_broadcaster(token: str, business_id: str):
+async def get_radio_broadcaster(business_id: str):
     broadcaster = PUBLIC_RADIO_BROADCASTERS.get(business_id)
-    if broadcaster is None or broadcaster.token != token:
-        if broadcaster is not None:
-            broadcaster.stopped = True
-            broadcaster.broadcast(None)
-            if broadcaster.task and not broadcaster.task.done():
-                broadcaster.task.cancel()
-        broadcaster = PublicRadioBroadcaster(token, business_id)
+    if broadcaster is None:
+        broadcaster = PublicRadioBroadcaster(None, business_id)
         PUBLIC_RADIO_BROADCASTERS[business_id] = broadcaster
     return broadcaster
+
+
+async def resolve_radio_business(business_id: str):
+    business = await db.businesses.find_one({"id": business_id}, P)
+    if not business or business.get("status") != "ativo":
+        raise HTTPException(404, "Rádio não encontrada ou desativada")
+    allowed, _subscription, reason = await subscription_access(business_id)
+    if not allowed:
+        raise HTTPException(402, reason or "Rádio temporariamente indisponível")
+    return business
+
+
+async def radio_stream_response(business_id: str):
+    await resolve_radio_business(business_id)
+    broadcaster = await get_radio_broadcaster(business_id)
+    queue = await broadcaster.subscribe()
+
+    async def stream():
+        try:
+            while True:
+                chunk = await queue.get()
+                if chunk is None:
+                    return
+                yield chunk
+        finally:
+            await broadcaster.unsubscribe(queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "no-store, no-transform",
+            "Content-Disposition": "inline",
+            "X-Accel-Buffering": "no",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/radio/live")
+async def authenticated_radio_live(user=Depends(get_current_user)):
+    """Authenticated clients join the same continuous station stream as public listeners."""
+    business_id = await resolve_business(user, None)
+    return await radio_stream_response(business_id)
 
 
 # ---------------- public radio (token-based, no login) ----------------
@@ -678,31 +916,9 @@ async def public_radio_ad_due(token: str):
 
 @router.get("/public/radio/{token}/live")
 async def public_radio_live(token: str):
-    """Um fluxo contínuo por estabelecimento, compartilhado e sincronizado entre ouvintes."""
+    """Public listeners join the same station-wide stream used by authenticated clients."""
     business = await resolve_public_business(token)
-    broadcaster = await get_public_radio_broadcaster(token, business["id"])
-    queue = await broadcaster.subscribe()
-
-    async def stream():
-        try:
-            while True:
-                chunk = await queue.get()
-                if chunk is None:
-                    return
-                yield chunk
-        finally:
-            await broadcaster.unsubscribe(queue)
-
-    return StreamingResponse(
-        stream(),
-        media_type="audio/mpeg",
-        headers={
-            "Cache-Control": "no-store, no-transform",
-            "Content-Disposition": "inline",
-            "X-Accel-Buffering": "no",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    return await radio_stream_response(business["id"])
 
 
 @router.get("/public/radio/{token}/media/{file_id}")

@@ -188,7 +188,19 @@ jobs:
             echo "[5/5] Verificando somente os serviços da MarkImagem Rádio Web..."
             check_service markimagemradio-backend.service || exit 15
 
-            echo "SUCESSO: SSH, permissões, frontend e backend confirmados. Nenhum serviço antigo foi alterado."
+            echo "[6/6] Verificando ferramentas de processamento de áudio..."
+            command -v ffmpeg >/dev/null 2>&1 || {
+              echo "FALHA: FFmpeg não instalado. Instale com: sudo apt-get update && sudo apt-get install -y ffmpeg"
+              exit 18
+            }
+            command -v ffprobe >/dev/null 2>&1 || {
+              echo "FALHA: FFprobe não instalado. Instale com: sudo apt-get update && sudo apt-get install -y ffmpeg"
+              exit 19
+            }
+            ffmpeg -version | head -n 1
+            ffprobe -version | head -n 1
+
+            echo "SUCESSO: SSH, permissões, frontend, backend e processamento de áudio confirmados. Nenhum serviço antigo foi alterado."
           '
 
   deploy:

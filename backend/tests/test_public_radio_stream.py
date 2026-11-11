@@ -11,6 +11,10 @@ TESTED_DEFINITIONS = {
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
+    "build_station_music_filter",
+    "build_station_ad_mix_filter",
+    "build_station_background_tail_filter",
+    "build_station_crossfade_filter",
 }
 selected_nodes = [
     node for node in ROUTES_TREE.body
@@ -25,6 +29,12 @@ test_namespace = {
     "asyncio": asyncio,
     "PUBLIC_STREAM_CHUNK_SECONDS": 0.25,
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
+    "RADIO_MUSIC_CUTOFF_SECONDS": 240.0,
+    "RADIO_MUSIC_FADE_SECONDS": 1.5,
+    "RADIO_AD_BED_VOLUME": 0.12,
+    "RADIO_BACKGROUND_FADE_IN_SECONDS": 1.5,
+    "RADIO_BACKGROUND_TAIL_SECONDS": 6.0,
+    "RADIO_BACKGROUND_CROSSFADE_SECONDS": 1.5,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
@@ -32,6 +42,10 @@ exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
 PublicRadioBroadcaster = test_namespace["PublicRadioBroadcaster"]
 iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
+build_station_music_filter = test_namespace["build_station_music_filter"]
+build_station_ad_mix_filter = test_namespace["build_station_ad_mix_filter"]
+build_station_background_tail_filter = test_namespace["build_station_background_tail_filter"]
+build_station_crossfade_filter = test_namespace["build_station_crossfade_filter"]
 
 
 def make_mp3_frame():
@@ -126,6 +140,36 @@ class SharedBroadcasterTests(unittest.IsolatedAsyncioTestCase):
                 broadcaster.task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await broadcaster.task
+
+
+class StationAudioTransitionTests(unittest.TestCase):
+    def test_music_is_cut_at_four_minutes_with_final_1_5_second_fade(self):
+        graph = build_station_music_filter(300)
+        self.assertIn("atrim=duration=240.000", graph)
+        self.assertIn("afade=t=out:st=238.500:d=1.500", graph)
+
+    def test_short_music_uses_the_same_final_fade(self):
+        graph = build_station_music_filter(180)
+        self.assertIn("atrim=duration=180.000", graph)
+        self.assertIn("afade=t=out:st=178.500:d=1.500", graph)
+
+    def test_ad_background_uses_the_existing_low_volume_balance(self):
+        graph = build_station_ad_mix_filter(24)
+        self.assertIn("volume=0.120", graph)
+        self.assertIn("amix=inputs=2:duration=first", graph)
+
+    def test_background_rises_for_1_5_seconds_then_holds_for_six(self):
+        graph = build_station_background_tail_filter(42.75)
+        self.assertIn("atrim=start=42.750", graph)
+        self.assertIn("if(lt(t,1.5),0.120+(0.880*t/1.5),1.0)", graph)
+
+    def test_background_crossfades_into_next_music_and_music_keeps_end_fade(self):
+        graph = build_station_crossfade_filter(68.5, 300)
+        self.assertIn("atrim=start=68.500", graph)
+        self.assertIn("acrossfade=d=1.500:c1=tri:c2=tri", graph)
+        self.assertIn("atrim=start=1.500:duration=238.500", graph)
+        # The final fade starts at 237s into the post-crossfade remainder (= 238.5s in the song).
+        self.assertIn("afade=t=out:st=237.000:d=1.500", graph)
 
 
 if __name__ == "__main__":

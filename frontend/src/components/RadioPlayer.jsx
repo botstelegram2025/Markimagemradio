@@ -68,23 +68,29 @@ export function PublicRadioPlayer() {
 }
 
 const VolumeControl = () => {
-  const { volume, setVolume, adVolume, setAdVolume, enableAdOverlap } = useRadio();
+  const { volume, setVolume, adVolume, setAdVolume, setMasterVolume, enableAdOverlap, isContinuous } = useRadio();
+  const changeVolume = isContinuous ? setMasterVolume : setVolume;
+  const toggleMute = () => {
+    const next = volume > 0 ? 0 : 0.8;
+    if (isContinuous) setMasterVolume(next);
+    else setVolume(next);
+  };
 
   return (
     <div className="flex flex-col gap-3 w-full max-w-[280px]">
       <div className="flex items-center gap-3 w-full">
         <button
           data-testid="radio-mute-btn"
-          aria-label="Silenciar música"
-          title="Silenciar música"
-          onClick={() => setVolume(volume > 0 ? 0 : 0.8)}
+          aria-label={isContinuous ? "Silenciar rádio" : "Silenciar música"}
+          title={isContinuous ? "Silenciar rádio" : "Silenciar música"}
+          onClick={toggleMute}
           className="text-slate-300 hover:text-white"
         >
           {volume > 0 ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
         </button>
         <div className="flex-1 min-w-0">
           <div className="flex justify-between text-xs text-slate-300 mb-1">
-            <span>Música</span>
+            <span>{isContinuous ? "Volume geral" : "Música"}</span>
             <span>{Math.round(volume * 100)}%</span>
           </div>
           <Slider
@@ -92,13 +98,13 @@ const VolumeControl = () => {
             value={[Math.round(volume * 100)]}
             max={100}
             step={1}
-            onValueChange={(v) => setVolume(v[0] / 100)}
-            aria-label="Volume da música"
+            onValueChange={(v) => changeVolume(v[0] / 100)}
+            aria-label={isContinuous ? "Volume geral da rádio" : "Volume da música"}
           />
         </div>
       </div>
 
-      {enableAdOverlap && (
+      {enableAdOverlap && !isContinuous && (
         <div className="flex items-center gap-3 w-full">
           <Megaphone className="w-5 h-5 shrink-0 text-slate-300" aria-hidden="true" />
           <div className="flex-1 min-w-0">
