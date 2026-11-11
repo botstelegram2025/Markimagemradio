@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { PageHeader, Panel, StatusBadge, Table, Td, Loading, Field, Empty, NativeSelect } from "@/components/common";
-import { api, errMsg } from "@/lib/api";
+import { api, errMsg, fileUrl } from "@/lib/api";
 import { fmtDateTime, fmtDur, LABELS } from "@/lib/format";
 
 function Importer({ onDone }) {
@@ -217,6 +217,152 @@ function BackgroundMusicLibrary() {
   );
 }
 
+function JingleLibrary() {
+  const [data, setData] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [result, setResult] = useState(null);
+
+  const load = useCallback(async () => {
+    try {
+      const response = await api.get("/admin/radio/jingles");
+      setData(response.data);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  }, []);
+
+  useEffect(() => { load(); }, [load]);
+
+  const upload = async (files) => {
+    if (!files?.length) return;
+    const fd = new FormData();
+    Array.from(files).forEach((file) => fd.append("files", file));
+    setBusy(true);
+    setResult(null);
+    try {
+      const response = await api.post("/admin/radio/jingles/upload", fd, { timeout: 600000 });
+      setResult(response.data);
+      toast.success(String(response.data.accepted) + " vinheta(s) adicionada(s)");
+      await load();
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleEnabled = async () => {
+    if (!data) return;
+    const enabled = !data.enabled;
+    try {
+      const response = await api.put("/admin/radio/jingles/settings", { enabled });
+      setData((current) => ({ ...current, enabled: response.data.enabled }));
+      toast.success(enabled ? "Vinhetas ativadas na programação" : "Vinhetas desativadas");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  const setStatus = async (jingle, status) => {
+    try {
+      await api.patch("/admin/radio/jingles/" + jingle.id, { status });
+      await load();
+      toast.success(status === "ativa" ? "Vinheta ativada" : status === "pausada" ? "Vinheta pausada" : "Vinheta retirada da biblioteca");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <Panel title="Banco independente de vinhetas">
+        <p className="text-sm text-slate-400 mb-4">
+          Cadastre vinhetas curtas em MP3. Elas ficam em uma biblioteca própria, separada das músicas e dos fundos dos anúncios.
+          Quando a opção estiver ativa, uma vinheta será inserida entre a música e o próximo anúncio elegível.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            data-testid="radio-jingles-toggle-btn"
+            aria-pressed={Boolean(data?.enabled)}
+            disabled={!data}
+            variant={data?.enabled ? "default" : "secondary"}
+            onClick={toggleEnabled}
+          >
+            <Radio className="w-4 h-4 mr-2" />
+            {data?.enabled ? "Vinhetas ativadas" : "Ativar vinhetas"}
+          </Button>
+          <span className="text-xs text-slate-400">
+            {data?.enabled
+              ? "A próxima vinheta ativa entrará entre a música e o anúncio."
+              : "A programação seguirá diretamente da música para o anúncio."}
+          </span>
+        </div>
+        <div className="mt-5">
+          <label className="relative inline-flex overflow-hidden">
+            <input
+              type="file"
+              multiple
+              accept=".mp3,audio/mpeg"
+              className="absolute inset-0 h-full w-full opacity-0 cursor-pointer"
+              disabled={busy}
+              onChange={(e) => { upload(e.target.files); e.target.value = ""; }}
+              data-testid="radio-jingles-upload-input"
+            />
+            <span className={"inline-flex items-center h-10 px-4 rounded-md text-sm " + (busy ? "bg-secondary text-slate-500" : "bg-primary text-white cursor-pointer")}>
+              <Upload className="w-4 h-4 mr-2" />{busy ? "Enviando vinhetas…" : "Adicionar vinhetas MP3"}
+            </span>
+          </label>
+          <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • duração de 1 a 60 segundos.</p>
+        </div>
+      </Panel>
+
+      {result && (
+        <Panel title="Resultado do envio">
+          <p className="text-sm"><strong>{result.accepted}</strong> adicionadas • <strong>{result.duplicates.length}</strong> duplicadas • <strong>{result.rejected.length}</strong> rejeitadas</p>
+          {result.rejected.map((row, index) => <p key={index} className="text-xs text-red-300 mt-1">✕ {row.file}: {row.reason}</p>)}
+          {result.duplicates.map((row, index) => <p key={index} className="text-xs text-amber-300 mt-1">≡ {row.file}: {row.reason}</p>)}
+        </Panel>
+      )}
+
+      <Panel title="Vinhetas cadastradas">
+        {!data ? <Loading /> : data.jingles.length === 0 ? <Empty>Nenhuma vinheta cadastrada.</Empty> : (
+          <Table cols={["Vinheta", "Duração", "Execuções", "Prévia", "Status", "Ações"]} testid="radio-jingles-table">
+            {data.jingles.map((jingle) => (
+              <tr key={jingle.id} data-testid={"radio-jingle-" + jingle.id}>
+                <Td>
+                  <div className="min-w-0">
+                    <p className="font-semibold truncate">{jingle.title}</p>
+                    <p className="text-xs text-slate-500 truncate">{jingle.source_filename}</p>
+                  </div>
+                </Td>
+                <Td className="font-mono text-xs">{fmtDur(jingle.duration)}</Td>
+                <Td>{jingle.play_count || 0}</Td>
+                <Td><audio controls preload="none" src={fileUrl(jingle.file_id)} className="w-40 max-w-full" /></Td>
+                <Td><StatusBadge status={jingle.status} /></Td>
+                <Td>
+                  <NativeSelect
+                    className="h-8 w-32"
+                    value=""
+                    onChange={(value) => value && setStatus(jingle, value)}
+                    testid={"radio-jingle-action-" + jingle.id}
+                  >
+                    <option value="">Alterar…</option>
+                    {jingle.status !== "ativa" && <option value="ativa">Ativar</option>}
+                    {jingle.status !== "pausada" && <option value="pausada">Pausar</option>}
+                    {jingle.status !== "excluida" && <option value="excluida">Retirar</option>}
+                  </NativeSelect>
+                </Td>
+              </tr>
+            ))}
+          </Table>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+
 export default function Music() {
   const [tick, setTick] = useState(0);
   const verify = async () => {
@@ -235,9 +381,9 @@ export default function Music() {
       </PageHeader>
       <Importer onDone={() => setTick((t) => t + 1)} />
       <Tabs defaultValue="tracks">
-        <TabsList className="mb-4"><TabsTrigger value="tracks" data-testid="tab-tracks">Músicas</TabsTrigger><TabsTrigger value="packages" data-testid="tab-packages">Pacotes e duplicadas</TabsTrigger><TabsTrigger value="background" data-testid="tab-background-music">Fundos dos anúncios</TabsTrigger></TabsList>
+        <TabsList className="mb-4"><TabsTrigger value="tracks" data-testid="tab-tracks">Músicas</TabsTrigger><TabsTrigger value="packages" data-testid="tab-packages">Pacotes e duplicadas</TabsTrigger><TabsTrigger value="background" data-testid="tab-background-music">Fundos dos anúncios</TabsTrigger><TabsTrigger value="jingles" data-testid="tab-radio-jingles">Vinhetas</TabsTrigger></TabsList>
         <TabsContent value="tracks"><Tracks tick={tick} /></TabsContent>
-        <TabsContent value="packages"><Packages tick={tick} /></TabsContent><TabsContent value="background"><BackgroundMusicLibrary /></TabsContent>
+        <TabsContent value="packages"><Packages tick={tick} /></TabsContent><TabsContent value="background"><BackgroundMusicLibrary /></TabsContent><TabsContent value="jingles"><JingleLibrary /></TabsContent>
       </Tabs>
     </div>
   );
