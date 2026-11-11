@@ -226,6 +226,37 @@ class PublicRadioTransitionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("amix=inputs=2:duration=first", graph)
         self.assertIn("normalize=0", graph)
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "FFmpeg não está instalado no ambiente de teste")
+    def test_real_ffmpeg_mix_produces_usable_ad_audio_with_separate_bed(self):
+        with tempfile.TemporaryDirectory(prefix="markimagem-radio-ad-test-") as temp_dir:
+            root = Path(temp_dir)
+
+            def make_tone(name, frequency, duration):
+                output = root / name
+                subprocess.run(
+                    [
+                        shutil.which("ffmpeg"),
+                        "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i",
+                        f"sine=frequency={frequency}:duration={duration}",
+                        "-ar", "44100", "-ac", "2", "-b:a", "128k", str(output),
+                    ],
+                    check=True,
+                    capture_output=True,
+                    timeout=15,
+                )
+                return output.read_bytes()
+
+            voice = make_tone("voice.mp3", 660, 3)
+            background = make_tone("background.mp3", 220, 1)
+            mixed = render_public_ad_with_background(voice, background)
+
+            self.assertIsNotNone(mixed)
+            chunks = list(iter_mp3_stream_chunks(mixed))
+            self.assertTrue(chunks)
+            duration = sum(seconds for _chunk, seconds in chunks)
+            self.assertAlmostEqual(duration, 3.0, delta=0.30)
+
     async def test_stopped_station_does_not_wait_for_another_transition(self):
         broadcaster = PublicRadioBroadcaster(None, "business-1")
         broadcaster.stopped = True
