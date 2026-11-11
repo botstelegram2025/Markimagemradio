@@ -400,7 +400,7 @@ def iter_mp3_stream_chunks(data: bytes, target_seconds: float = PUBLIC_STREAM_CH
 
 RADIO_MUSIC_CUTOFF_SECONDS = 240.0
 RADIO_MUSIC_FADE_SECONDS = 1.5
-RADIO_AD_BED_VOLUME = 0.12
+RADIO_AD_BED_VOLUME = 0.06
 RADIO_BACKGROUND_FADE_IN_SECONDS = 1.5
 RADIO_BACKGROUND_TAIL_SECONDS = 6.0
 RADIO_BACKGROUND_CROSSFADE_SECONDS = 1.5
@@ -445,7 +445,7 @@ def build_station_music_filter(duration_seconds: float):
 
 
 def build_station_ad_mix_filter(duration_seconds: float):
-    """Keep voice at unity and background music at the former 12% bed balance."""
+    """Keep voice at unity and background music at 6% of the voice level."""
     duration = max(0.1, float(duration_seconds))
     return (
         "[0:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo[voice];"
