@@ -5,6 +5,7 @@ import {
   BACKGROUND_TAIL_MS,
   MUSIC_CUTOFF_SECONDS,
   MUSIC_END_FADE_MS,
+  MUSIC_FADE_START_OFFSET_SECONDS,
   getAudioCrossfadeProgress,
   getAudioFadeProgress,
   getBackgroundBedVolume,
@@ -26,19 +27,21 @@ describe("limite e fade-out da música", () => {
     expect(getMusicPlaybackEndSeconds(240)).toBe(240);
   });
 
-  test("começa o fade-out 1,5 segundo antes do limite", () => {
-    expect(MUSIC_END_FADE_MS).toBe(1500);
-    expect(getMusicFadeStartSeconds(300)).toBe(238.5);
-    expect(getMusicEndFadeProgress(238.49, 300)).toBe(0);
-    expect(getMusicEndFadeProgress(238.5, 300)).toBe(0);
-    expect(getMusicEndFadeProgress(239.25, 300)).toBe(0.5);
+  test("começa o fade dois segundos antes do limite e termina em um segundo", () => {
+    expect(MUSIC_END_FADE_MS).toBe(1000);
+    expect(MUSIC_FADE_START_OFFSET_SECONDS).toBe(2);
+    expect(getMusicFadeStartSeconds(300)).toBe(238);
+    expect(getMusicEndFadeProgress(237.99, 300)).toBe(0);
+    expect(getMusicEndFadeProgress(238, 300)).toBe(0);
+    expect(getMusicEndFadeProgress(238.5, 300)).toBe(0.5);
+    expect(getMusicEndFadeProgress(239, 300)).toBe(1);
     expect(getMusicEndFadeProgress(240, 300)).toBe(1);
-    expect(getMusicEndFadeProgress(241, 300)).toBe(1);
   });
 
-  test("aplica o mesmo fade de 1,5 segundo ao final de músicas mais curtas", () => {
-    expect(getMusicFadeStartSeconds(180)).toBe(178.5);
-    expect(getMusicEndFadeProgress(179.25, 180)).toBe(0.5);
+  test("aplica a mesma janela de fade ao final de músicas mais curtas", () => {
+    expect(getMusicFadeStartSeconds(180)).toBe(178);
+    expect(getMusicEndFadeProgress(178.5, 180)).toBe(0.5);
+    expect(getMusicEndFadeProgress(179, 180)).toBe(1);
     expect(getMusicEndFadeProgress(180, 180)).toBe(1);
   });
 
