@@ -10,6 +10,11 @@ import {
   getMusicFadeStartSeconds,
   hasBackgroundTailElapsed,
 } from "./audioTransition";
+import {
+  registerMediaSessionActions,
+  setMediaSessionPlaybackState,
+  setPlaybackAudioSession,
+} from "./mobilePlayback";
 
 const RadioCtx = createContext(null);
 
@@ -450,7 +455,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         backgroundAdRef.current = null;
       }
       retries.current = 0;
-      if ("mediaSession" in navigator) {
+      if ("mediaSession" in navigator && typeof window.MediaMetadata === "function") {
         navigator.mediaSession.metadata = new window.MediaMetadata({
           title: data.title, artist: data.type === "ad" ? `Anúncio • ${data.artist}` : data.artist, album: "MarkImagem Rádio Web",
         });
@@ -544,7 +549,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       }
       setConn("live");
       setPlaying(true);
-      if ("mediaSession" in navigator) {
+      if ("mediaSession" in navigator && typeof window.MediaMetadata === "function") {
         navigator.mediaSession.metadata = new window.MediaMetadata({
           title: ad.title,
           artist: `Anúncio • ${ad.artist || ""}`,
@@ -724,6 +729,40 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         } else loadNext();
       }, 1500);
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== "visible" || !wantPlay.current) return;
+      setPlaybackAudioSession();
+
+      const transition = tailTransitionRef.current;
+      const bed = backgroundAudio.current;
+      if (transition) {
+        if (transition.phase === "crossfade" && a.src && a.paused) {
+          a.play().catch(() => {});
+        }
+        if (bed?.src && bed.paused) bed.play().catch(() => {});
+        runTailTransition();
+        return;
+      }
+
+      if (mainEndedRef.current && !overlayActiveRef.current) {
+        finishMusicRef.current?.();
+        return;
+      }
+      if (overlayActiveRef.current) {
+        if (overlay.paused) overlay.play().catch(() => {});
+        if (bed?.src && bed.paused) bed.play().catch(() => {});
+        return;
+      }
+      if (a.ended) {
+        loadNextRef.current?.();
+        return;
+      }
+      if (a.paused && a.src) {
+        a.play().catch(() => loadNextRef.current?.());
+      }
+      if (bed?.src && bed.paused) bed.play().catch(() => {});
+    };
+
     const onOnline = () => {
       if (wantPlay.current && tailTransitionRef.current) {
         const transition = tailTransitionRef.current;
@@ -761,6 +800,8 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
     overlay.addEventListener("timeupdate", onOverlayTime);
     overlay.addEventListener("ended", onOverlayEnded);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("pageshow", onVisibilityChange);
     return () => {
       a.removeEventListener("ended", onEnded);
       a.removeEventListener("playing", onPlaying);
@@ -770,10 +811,15 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
       overlay.removeEventListener("timeupdate", onOverlayTime);
       overlay.removeEventListener("ended", onOverlayEnded);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("pageshow", onVisibilityChange);
     };
   }, [loadNext, report, volume, adVolume, businessId, publicToken, enableAdOverlap, startBackground, beginTailTransition, runTailTransition]);
 
-  const play = async () => {
+  const play = useCallback(async () => {
+    // Safari/iOS exposes AudioSession on supported versions. Request the
+    // playback category so the OS treats this as continuous media playback.
+    setPlaybackAudioSession();
     wantPlay.current = true;
     setError("");
     const a = audio.current;
@@ -804,7 +850,7 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         /* tenta restabelecer o player no fluxo normal */
       }
     }
-    if (a.src && item) {
+    if (a.src && itemRef.current) {
       setConn("buffering");
       try {
         await a.play();
@@ -812,12 +858,13 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
         runTailTransition();
         return;
       } catch {
-        /* fall through to next item */
+        /* fall through to the next scheduled item */
       }
     }
-    loadNext();
-  };
-  const pause = () => {
+    loadNextRef.current?.();
+  }, [runTailTransition]);
+
+  const pause = useCallback(() => {
     wantPlay.current = false;
     audio.current?.pause();
     overlayAudio.current?.pause();
@@ -825,13 +872,32 @@ export function RadioProvider({ businessId = null, publicToken = null, children,
     pauseTailTransition();
     setPlaying(false);
     setConn("idle");
-  };
-  const toggle = () => (playing || conn === "connecting" || conn === "buffering" ? pause() : play());
-  const setMasterVolume = (value) => {
+  }, []);
+
+  const toggle = useCallback(
+    () => (playing || conn === "connecting" || conn === "buffering" ? pause() : play()),
+    [playing, conn, pause, play]
+  );
+
+  const setMasterVolume = useCallback((value) => {
     const normalized = Math.max(0, Math.min(1, Number(value) || 0));
     setVolume(normalized);
     setAdVolume(normalized);
-  };
+  }, []);
+
+  useEffect(() => {
+    const session = typeof navigator !== "undefined" ? navigator.mediaSession : null;
+    if (!session) return undefined;
+    return registerMediaSessionActions(session, {
+      onPlay: () => { play().catch(() => {}); },
+      onPause: pause,
+    });
+  }, [play, pause]);
+
+  useEffect(() => {
+    const session = typeof navigator !== "undefined" ? navigator.mediaSession : null;
+    setMediaSessionPlaybackState(session, playing);
+  }, [playing]);
 
   return (
     <RadioCtx.Provider value={{ item, playing, conn, error, volume, setVolume, adVolume, setAdVolume, setMasterVolume, enableAdOverlap, toggle, play, pause, progress }}>
