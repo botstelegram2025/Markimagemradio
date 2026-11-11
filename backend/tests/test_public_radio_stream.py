@@ -8,6 +8,8 @@ import unittest
 ROUTES_PATH = Path(__file__).resolve().parents[1] / "routes_radio.py"
 ROUTES_TREE = ast.parse(ROUTES_PATH.read_text(encoding="utf-8"))
 TESTED_DEFINITIONS = {
+    "select_next_ad",
+    "preview_next_ad",
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
@@ -72,6 +74,62 @@ class PublicRadioStreamTests(unittest.TestCase):
 
     def test_invalid_audio_does_not_emit_corrupt_chunks(self):
         self.assertEqual(list(iter_mp3_stream_chunks(b"not an mp3")), [])
+
+
+class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
+    async def test_preview_does_not_consume_the_persisted_ad_queue(self):
+        state = {"ad_queue": ["ad-2", "ad-1"], "songs_since_break": 1}
+        original_queue = list(state["ad_queue"])
+        ads = [
+            {"id": "ad-1", "title": "Primeiro"},
+            {"id": "ad-2", "title": "Próximo"},
+        ]
+
+        selected = test_namespace["preview_next_ad"](state, ads)
+
+        self.assertEqual(selected["id"], "ad-2")
+        self.assertEqual(state["ad_queue"], original_queue)
+
+    async def test_load_item_audio_uses_matching_prefetched_ad_and_background(self):
+        broadcaster = PublicRadioBroadcaster("public-token", "business-1")
+        loop = asyncio.get_running_loop()
+        task = loop.create_future()
+        task.set_result({
+            "ad_id": "ad-1",
+            "background_id": "bed-1",
+            "audio_data": b"prepared-ad-with-bed",
+        })
+        broadcaster.prefetch_task = task
+
+        audio = await broadcaster.load_item_audio({
+            "type": "ad",
+            "id": "ad-1",
+            "background_music": {"id": "bed-1"},
+            "media_url": "/api/media/voice-file",
+        })
+
+        self.assertEqual(audio, b"prepared-ad-with-bed")
+        self.assertIsNone(broadcaster.prefetch_task)
+
+    def test_broadcaster_starts_prefetch_during_music_playback(self):
+        broadcaster = next(
+            node for node in ROUTES_TREE.body
+            if isinstance(node, ast.ClassDef) and node.name == "PublicRadioBroadcaster"
+        )
+        run_method = next(
+            node for node in broadcaster.body
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "run"
+        )
+        self.assertTrue(any(
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "create_task"
+            and node.args
+            and isinstance(node.args[0], ast.Call)
+            and isinstance(node.args[0].func, ast.Attribute)
+            and node.args[0].func.attr == "prefetch_next_ad_audio"
+            for node in ast.walk(run_method)
+        ))
 
 
 class SharedBroadcasterTests(unittest.IsolatedAsyncioTestCase):
