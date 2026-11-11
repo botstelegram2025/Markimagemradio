@@ -174,6 +174,50 @@ class PublicAdPrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(audio, b"prepared-ad-with-bed")
         self.assertIsNone(broadcaster.prefetch_task)
 
+    async def test_prefetched_jingle_and_ad_are_reused_across_the_break(self):
+        broadcaster = PublicRadioBroadcaster("public-token", "business-1")
+        loop = asyncio.get_running_loop()
+        task = loop.create_future()
+        task.set_result({
+            "ad_id": "ad-1",
+            "background_id": "bed-1",
+            "audio_data": b"prepared-ad-with-bed",
+            "jingle_id": "jingle-1",
+            "jingle_audio_data": b"prepared-jingle",
+        })
+        broadcaster.prefetch_task = task
+
+        jingle_audio = await broadcaster.load_item_audio({
+            "type": "jingle",
+            "id": "jingle-1",
+            "media_url": "/api/media/jingle-file",
+        })
+        self.assertEqual(jingle_audio, b"prepared-jingle")
+        self.assertIsNotNone(broadcaster.prefetched_sequence)
+
+        ad_audio = await broadcaster.load_item_audio({
+            "type": "ad",
+            "id": "ad-1",
+            "background_music": {"id": "bed-1"},
+            "media_url": "/api/media/voice-file",
+        })
+        self.assertEqual(ad_audio, b"prepared-ad-with-bed")
+        self.assertIsNone(broadcaster.prefetched_sequence)
+        self.assertIsNone(broadcaster.prefetch_task)
+
+    def test_jingle_library_endpoints_are_separate_from_music_and_background_routes(self):
+        expected = {
+            "list_radio_jingles",
+            "update_radio_jingle_settings",
+            "upload_radio_jingles",
+            "patch_radio_jingle",
+        }
+        found = {
+            node.name for node in ROUTES_TREE.body
+            if isinstance(node, ast.AsyncFunctionDef)
+        }
+        self.assertTrue(expected.issubset(found))
+
     def test_broadcaster_starts_prefetch_during_music_playback(self):
         broadcaster = next(
             node for node in ROUTES_TREE.body
