@@ -1110,7 +1110,10 @@ async def authenticated_radio_live_status(user=Depends(require_roles(ROLE_CLIENT
 @router.get("/public/radio/{token}/status")
 async def public_radio_live_status(token: str):
     business = await resolve_public_business(token)
-    return await current_radio_broadcast_status(business["id"])
+    status = await current_radio_broadcast_status(business["id"])
+    if status.get("current"):
+        status["current"] = publicize_radio_item(status["current"], token)
+    return status
 
 
 @router.get("/public/radio/{token}/live")
