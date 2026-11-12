@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112"
+DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112b"
 PAYLOAD_DIR="$1"
 DEPLOY_SHA="$2"
 APP="/opt/markimagemradio-novo"
@@ -174,7 +174,12 @@ install -m 0644 "$PAYLOAD_DIR/routes_admin.py" "$STAGE/backend/routes_admin.py"
 install -m 0644 "$PAYLOAD_DIR/routes_radio.py" "$STAGE/backend/routes_radio.py"
 (
   cd /
-  PYTHONPATH="$STAGE/backend:$APP/backend" "$BACKEND_PYTHON" -c \
+  env \
+    MONGO_URL="mongodb://127.0.0.1:27017/markimagem_preflight_only" \
+    DB_NAME="markimagem_preflight_only" \
+    JWT_SECRET="preflight-only-not-a-production-secret-20261112" \
+    PYTHONPATH="$STAGE/backend:$APP/backend" \
+    "$BACKEND_PYTHON" -c \
     'import routes_radio; import routes_admin; print("Importação das rotas aprovada.")'
 )
 echo "Backend novo aprovado: sintaxe, imports e declarações de rotas carregaram sem erro."

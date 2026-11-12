@@ -4,8 +4,8 @@ set -Eeuo pipefail
 # Atualiza apenas o executor privilegiado do deploy; preserva chaves e secrets.
 APP="/opt/markimagemradio-novo"
 GIT_DEPLOY_KEY="/root/.ssh/markimagemradio_deploy"
-EXPECTED_DEPLOY_SCRIPT_BLOB="a5adc14316eed8ca1444360a2d5502a75876f241"
-EXPECTED_EXECUTOR_VERSION='DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112"'
+EXPECTED_DEPLOY_SCRIPT_BLOB="8194138b5a42bac339c8fc1677a9c66cd039f68c"
+EXPECTED_EXECUTOR_VERSION='DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112b"'
 TARGET="/usr/local/sbin/markimagemradio-deploy"
 
 test "$(id -u)" -eq 0 || {
