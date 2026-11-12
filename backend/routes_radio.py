@@ -185,8 +185,7 @@ async def next_background_music(state):
     state["last_background_music_id"] = selected["id"]
     await db.radio_background_music.update_one(
         {"id": selected["id"]},
-        {"$inc": {"play_count": 1, "global_completed_play_count": 1},
-         "$set": {"last_played_at": now_iso()}},
+        {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
     )
     return {
         "id": selected["id"],
@@ -874,7 +873,8 @@ async def complete_music_playback(item, business_id):
     track_id = item.get("id")
     await db.tracks.update_one(
         {"id": track_id, "status": "ativa"},
-        {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
+        {"$inc": {"play_count": 1, "global_completed_play_count": 1},
+         "$set": {"last_played_at": now_iso()}},
     )
     track = await db.tracks.find_one({"id": track_id, "status": "ativa"}, {"_id": 0})
     if not track:
@@ -890,7 +890,7 @@ async def complete_music_playback(item, business_id):
     file_id = track.get("file_id")
     cover_file_id = track.get("cover_file_id")
     retired = await db.tracks.update_one(
-        {"id": track_id, "status": "ativa", "play_count": {"$gte": threshold}},
+        {"id": track_id, "status": "ativa", "global_completed_play_count": {"$gte": threshold}},
         {"$set": {"status": "excluida", "deleted_at": now_iso(),
                   "retirement_reason": "global_play_limit", "retired_at_play_count": play_count,
                   "retirement_active_clients": active_clients, "retirement_threshold": threshold},
