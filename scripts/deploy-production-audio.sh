@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261111"
+DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112"
 PAYLOAD_DIR="$1"
 DEPLOY_SHA="$2"
 APP="/opt/markimagemradio-novo"
@@ -163,6 +163,22 @@ test -s "$JS_FILE"
 grep -q '1500' "$JS_FILE"
 echo "Build do GitHub Actions validado."
 
+echo "=== Validando importação do backend novo antes de tocar na versão ativa ==="
+BACKEND_PYTHON="$APP/.venv/bin/python"
+test -x "$BACKEND_PYTHON" || {
+  echo "ABORTADO: ambiente Python da aplicação não encontrado."
+  exit 1
+}
+mkdir -p "$STAGE/backend"
+install -m 0644 "$PAYLOAD_DIR/routes_admin.py" "$STAGE/backend/routes_admin.py"
+install -m 0644 "$PAYLOAD_DIR/routes_radio.py" "$STAGE/backend/routes_radio.py"
+(
+  cd /
+  PYTHONPATH="$STAGE/backend:$APP/backend" "$BACKEND_PYTHON" -c \
+    'import routes_radio; import routes_admin; print("Importação das rotas aprovada.")'
+)
+echo "Backend novo aprovado: sintaxe, imports e declarações de rotas carregaram sem erro."
+
 echo "=== Criando backup da versão atualmente publicada ==="
 cp -a "$FRONTEND/src/context/RadioContext.jsx" "$BACKUP/RadioContext.jsx"
 RADIO_HAD_HELPER=0
@@ -242,6 +258,17 @@ mv "$STAGE/build" "$FRONTEND/build"
 echo "=== Reiniciando backend e frontend da aplicação ==="
 systemctl restart markimagemradio-backend.service
 systemctl is-active --quiet markimagemradio-backend.service
+echo "=== Aguardando API do backend responder HTTP ==="
+BACKEND_READY=0
+for attempt in $(seq 1 60); do
+  if curl -fsS --max-time 3 http://127.0.0.1:8101/openapi.json -o "$STAGE/backend-openapi.json" 2>/dev/null; then
+    BACKEND_READY=1
+    break
+  fi
+  sleep 2
+done
+test "$BACKEND_READY" -eq 1
+echo "Backend respondeu HTTP e está pronto."
 systemctl restart markimagemradio-frontend.service
 echo "=== Aguardando HTTP e verificando o JavaScript publicado ==="
 READY=0
