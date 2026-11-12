@@ -16,7 +16,8 @@ from pydantic import BaseModel, Field
 from mutagen.mp3 import MP3
 
 from core import (db, now, now_iso, new_id, local_now, get_current_user, require_roles, STAFF, ROLE_CLIENT,
-                  ROLE_SUPER, AD_PLAYABLE, read_file, store_file, subscription_access, ad_is_eligible, audit, log_error)
+                  ROLE_SUPER, AD_PLAYABLE, read_file, store_file, subscription_access, ad_is_eligible, audit, log_error,
+                  delete_file_if_unreferenced)
 
 router = APIRouter()
 P = {"_id": 0}
@@ -383,7 +384,6 @@ async def advance(business_id, allow_recent_fallback=False):
         out = {"type": "music", "id": doc["id"], "title": doc["title"], "artist": doc.get("artist", ""),
                "duration": doc.get("duration", 0), "media_url": media_url(doc["file_id"]),
                "cover_url": media_url(doc.get("cover_file_id")), "genre": doc.get("genre")}
-        await db.tracks.update_one({"id": doc["id"]}, {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}})
 
     hid = new_id()
     out["history_id"] = hid
@@ -835,6 +835,78 @@ def apply_music_fade_out(audio_data: bytes, duration_seconds) -> bytes:
     return audio_data
 
 
+MUSIC_PLAYS_PER_ACTIVE_CLIENT = 40
+
+
+async def count_active_radio_clients():
+    """Count businesses with radio enabled and subscription access currently valid."""
+    active_businesses = await db.businesses.find(
+        {"status": "ativo"}, {"_id": 0, "id": 1}
+    ).to_list(10000)
+    total = 0
+    for business in active_businesses:
+        allowed, _subscription, _reason = await subscription_access(business["id"])
+        if allowed:
+            total += 1
+    return total
+
+
+async def complete_music_playback(item, business_id):
+    """Record one completed station playback and retire the shared track at its global limit."""
+    if item.get("type") != "music" or not item.get("history_id"):
+        return {"counted": False, "reason": "not_music_or_missing_history"}
+
+    history_result = await db.playback_history.update_one(
+        {"id": item["history_id"], "completed_at": {"$exists": False}},
+        {"$set": {"completed_at": now_iso(), "completed": True}},
+    )
+    if not history_result.modified_count:
+        return {"counted": False, "reason": "already_completed"}
+
+    track_id = item.get("id")
+    await db.tracks.update_one(
+        {"id": track_id, "status": "ativa"},
+        {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
+    )
+    track = await db.tracks.find_one({"id": track_id, "status": "ativa"}, {"_id": 0})
+    if not track:
+        return {"counted": True, "retired": False, "reason": "track_no_longer_active"}
+
+    active_clients = await count_active_radio_clients()
+    threshold = active_clients * MUSIC_PLAYS_PER_ACTIVE_CLIENT
+    play_count = int(track.get("play_count") or 0)
+    if threshold <= 0 or play_count < threshold:
+        return {"counted": True, "retired": False, "play_count": play_count,
+                "threshold": threshold, "active_clients": active_clients}
+
+    file_id = track.get("file_id")
+    cover_file_id = track.get("cover_file_id")
+    retired = await db.tracks.update_one(
+        {"id": track_id, "status": "ativa", "play_count": {"$gte": threshold}},
+        {"$set": {"status": "excluida", "deleted_at": now_iso(),
+                  "retirement_reason": "global_play_limit", "retired_at_play_count": play_count,
+                  "retirement_active_clients": active_clients, "retirement_threshold": threshold},
+         "$unset": {"file_id": "", "cover_file_id": ""}},
+    )
+    if not retired.modified_count:
+        return {"counted": True, "retired": False, "reason": "retirement_already_processed"}
+
+    await db.playlists.update_many({}, {"$pull": {"items": track_id}})
+    await db.music_packages.update_many({}, {"$pull": {"track_ids": track_id}})
+    await db.radio_states.update_many({}, {"$pull": {"music_queue": track_id}})
+
+    deleted_audio = None
+    deleted_cover = None
+    if file_id:
+        deleted_audio = await delete_file_if_unreferenced(file_id, allowed_kinds=("music",))
+    if cover_file_id:
+        deleted_cover = await delete_file_if_unreferenced(cover_file_id, allowed_kinds=("cover",))
+
+    return {"counted": True, "retired": True, "play_count": play_count,
+            "threshold": threshold, "active_clients": active_clients,
+            "audio_file": deleted_audio, "cover_file": deleted_cover}
+
+
 async def ensure_radio_broadcast_access(business_id):
     business = await db.businesses.find_one({"id": business_id}, P)
     if not business or business.get("status") != "ativo":
@@ -1099,6 +1171,8 @@ class PublicRadioBroadcaster:
                         # Use an absolute media clock so scheduler wake-up
                         # overhead does not accumulate as drift over a song.
                         await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+                    if item.get("type") == "music":
+                        await complete_music_playback(item, self.business_id)
                 except HTTPException as exc:
                     if exc.status_code in (402, 403, 404):
                         self.stopped = True
