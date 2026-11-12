@@ -75,7 +75,8 @@ async def ingest_mp3(data: bytes, filename: str, genre: str, package_id: str, us
                                 "genre": genre or tgenre or "Geral", "duration": duration, "file_id": f["id"],
                                 "cover_file_id": cover_id, "package_id": package_id, "sha1": sha1,
                                 "source_filename": os.path.basename(filename), "status": "ativa", "play_count": 0,
-                                "last_played_at": None, "created_by": user["id"], "created_at": now_iso()})
+                                "global_completed_play_count": 0, "last_played_at": None,
+                                "created_by": user["id"], "created_at": now_iso()})
     return "accepted", tid, ""
 
 
