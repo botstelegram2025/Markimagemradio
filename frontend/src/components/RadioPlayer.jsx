@@ -36,12 +36,25 @@ export const PlayButton = ({ size = "lg" }) => {
   );
 };
 
-export function PublicRadioPlayer() {
+export function PublicRadioPlayer({ stationName = "Rádio", logoUrl = null }) {
   const { volume, setMasterVolume } = useRadio();
   return (
-    <main className="min-h-screen w-full bg-[#080c13] text-white flex items-center justify-center px-6">
-      <section className="w-full max-w-sm rounded-3xl border border-white/10 bg-[#0f1522] px-7 py-10 shadow-2xl">
-        <div className="flex flex-col items-center gap-9">
+    <main className="min-h-screen w-full bg-[#080c13] text-white flex flex-col items-center justify-center px-6 py-10">
+      <section className="w-full max-w-sm rounded-3xl border border-white/10 bg-[#0f1522] px-7 py-9 shadow-2xl">
+        <div className="flex flex-col items-center gap-7">
+          <div className="flex flex-col items-center gap-3 text-center">
+            {logoUrl ? (
+              <img src={logoUrl} alt={`Logo de ${stationName}`} className="h-24 w-24 rounded-2xl bg-white/5 object-contain p-2" />
+            ) : (
+              <div className="flex h-24 w-24 items-center justify-center rounded-2xl border border-white/10 bg-white/5">
+                <Radio className="h-12 w-12 text-primary" aria-hidden="true" />
+              </div>
+            )}
+            <div>
+              <h1 className="text-xl font-bold leading-tight">{stationName}</h1>
+              <p className="mt-1 text-sm font-medium tracking-[0.2em] text-primary">RÁDIO WEB</p>
+            </div>
+          </div>
           <PlayButton size="lg" />
           <div className="flex w-full items-center gap-4">
             <button
@@ -63,6 +76,14 @@ export function PublicRadioPlayer() {
           </div>
         </div>
       </section>
+      <footer className="mt-8 text-center text-sm text-slate-400">
+        <p className="font-semibold text-slate-200">Crie sua Rádio Web</p>
+        <p className="mt-1">
+          <a href="https://wa.me/5561995021362" target="_blank" rel="noreferrer" className="text-slate-300 transition-colors hover:text-white">
+            WhatsApp: (61) 99502-1362
+          </a>
+        </p>
+      </footer>
     </main>
   );
 }
