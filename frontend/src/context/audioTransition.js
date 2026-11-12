@@ -4,7 +4,7 @@ export const MUSIC_FADE_START_OFFSET_SECONDS = 2;
 export const BACKGROUND_TAIL_MS = 6000;
 export const BACKGROUND_FADE_IN_MS = 1500;
 export const BACKGROUND_CROSSFADE_MS = 1500;
-export const BACKGROUND_AD_MAX_VOLUME = 0.14;
+export const BACKGROUND_AD_MAX_VOLUME = 0.04;
 
 export function getMusicPlaybackEndSeconds(durationSeconds) {
   if (!Number.isFinite(durationSeconds) || durationSeconds <= 0) return null;

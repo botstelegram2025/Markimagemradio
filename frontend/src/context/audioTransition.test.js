@@ -61,11 +61,12 @@ describe("anúncio: fundo musical e transição para a próxima faixa", () => {
     expect(hasBackgroundTailElapsed(6000)).toBe(true);
   });
 
-  test("ajusta o fundo durante o anúncio sem ultrapassar o limite de volume", () => {
-    expect(BACKGROUND_AD_MAX_VOLUME).toBe(0.14);
-    expect(getBackgroundBedVolume(0.8, 0.8)).toBeCloseTo(0.096);
-    expect(getBackgroundBedVolume(1, 1)).toBeCloseTo(0.12);
-    expect(getBackgroundBedVolume(0.5, 0.3)).toBeCloseTo(0.06);
+  test("mantém o fundo discreto durante o anúncio, limitado a 4% do volume de saída", () => {
+    expect(BACKGROUND_AD_MAX_VOLUME).toBe(0.04);
+    expect(getBackgroundBedVolume(0.8, 0.8)).toBeCloseTo(0.04);
+    expect(getBackgroundBedVolume(1, 1)).toBeCloseTo(0.04);
+    expect(getBackgroundBedVolume(0.5, 0.3)).toBeCloseTo(0.04);
+    expect(getBackgroundBedVolume(0.2, 0.2)).toBeCloseTo(0.024);
     expect(getBackgroundBedVolume(0, 1)).toBe(0);
   });
 
