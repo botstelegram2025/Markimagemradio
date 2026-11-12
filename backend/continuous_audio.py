@@ -1,0 +1,165 @@
+"""Continuous per-station PCM timeline and persistent MP3 encoder.
+
+Every source is decoded to the same PCM format. A single FFmpeg encoder stays
+alive across music, jingles and ads, so the public HTTP response never switches
+between independently encoded MP3 files.
+"""
+import asyncio
+import shutil
+from typing import Awaitable, Callable
+
+SAMPLE_RATE = 48_000
+CHANNELS = 2
+SAMPLE_WIDTH_BYTES = 2
+PCM_BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH_BYTES
+PCM_FRAME_SECONDS = 0.02
+PCM_FRAME_BYTES = int(PCM_BYTES_PER_SECOND * PCM_FRAME_SECONDS)
+MP3_BITRATE = "128k"
+
+
+def music_pcm_filters(duration_seconds):
+    """Preserve the station fade: T-4s start, 1.5s duration, trim at T-2.5s."""
+    try:
+        duration = float(duration_seconds)
+    except (TypeError, ValueError):
+        return None, None
+    if duration <= 0:
+        return None, None
+    if duration <= 4.0:
+        return None, duration
+    playback_duration = duration - 4.0 + 1.5
+    return f"afade=t=out:st={duration - 4.0:.3f}:d=1.500", playback_duration
+
+
+def ffmpeg_executable():
+    return shutil.which("ffmpeg")
+
+
+async def decode_to_pcm(audio_data: bytes, *, music=False, duration_seconds=None) -> bytes:
+    """Decode one source into canonical 48 kHz, stereo, signed 16-bit PCM."""
+    ffmpeg = ffmpeg_executable()
+    if not ffmpeg:
+        raise RuntimeError("FFmpeg não está instalado; não é possível preparar o áudio PCM.")
+
+    command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0"]
+    if music:
+        audio_filter, playback_duration = music_pcm_filters(duration_seconds)
+        if audio_filter:
+            command += ["-af", audio_filter]
+        if playback_duration:
+            command += ["-t", f"{playback_duration:.3f}"]
+    command += [
+        "-vn", "-sn", "-dn", "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE),
+        "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",
+    ]
+    process = await asyncio.create_subprocess_exec(
+        *command,
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        pcm, stderr = await process.communicate(input=audio_data)
+    except asyncio.CancelledError:
+        process.kill()
+        await process.wait()
+        raise
+    if process.returncode != 0 or not pcm:
+        message = stderr.decode("utf-8", errors="replace")[-1200:]
+        raise RuntimeError(f"Falha ao decodificar áudio para PCM: {message}")
+    # Drop incomplete PCM samples defensively.
+    return pcm[: len(pcm) - (len(pcm) % (CHANNELS * SAMPLE_WIDTH_BYTES))]
+
+
+class ContinuousMP3Encoder:
+    """One persistent MP3 encoder for a station's entire live session."""
+
+    def __init__(self, broadcast: Callable[[bytes], None]):
+        self.broadcast = broadcast
+        self.process = None
+        self.reader_task = None
+        self.closed = False
+        self.failure = None
+
+    async def start(self):
+        if self.process is not None:
+            return
+        ffmpeg = ffmpeg_executable()
+        if not ffmpeg:
+            raise RuntimeError("FFmpeg não está instalado; não é possível iniciar a transmissão.")
+        self.process = await asyncio.create_subprocess_exec(
+            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS),
+            "-i", "pipe:0", "-vn", "-c:a", "libmp3lame", "-b:a", MP3_BITRATE,
+            "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS),
+            "-flush_packets", "1", "-f", "mp3", "pipe:1",
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.reader_task = asyncio.create_task(self._read_encoded_audio())
+
+    async def _read_encoded_audio(self):
+        try:
+            while True:
+                chunk = await self.process.stdout.read(16 * 1024)
+                if not chunk:
+                    break
+                self.broadcast(chunk)
+            return_code = await self.process.wait()
+            if return_code and not self.closed:
+                stderr = await self.process.stderr.read()
+                self.failure = RuntimeError(
+                    f"Codificador MP3 contínuo encerrou ({return_code}): "
+                    f"{stderr.decode('utf-8', errors='replace')[-800:]}"
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            self.failure = exc
+
+    async def write_pcm(self, pcm: bytes):
+        if self.process is None or self.closed:
+            raise RuntimeError("Codificador MP3 contínuo não está ativo.")
+        if self.failure:
+            raise RuntimeError("Codificador MP3 contínuo falhou.") from self.failure
+        stream = self.process.stdin
+        loop = asyncio.get_running_loop()
+        next_deadline = loop.time()
+        for offset in range(0, len(pcm), PCM_FRAME_BYTES):
+            frame = pcm[offset:offset + PCM_FRAME_BYTES]
+            if not frame:
+                continue
+            stream.write(frame)
+            await stream.drain()
+            next_deadline += len(frame) / PCM_BYTES_PER_SECOND
+            await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+            if self.failure:
+                raise RuntimeError("Codificador MP3 contínuo falhou.") from self.failure
+
+    async def close(self):
+        if self.closed:
+            return
+        self.closed = True
+        process = self.process
+        self.process = None
+        if process is not None:
+            if process.stdin and not process.stdin.is_closing():
+                process.stdin.close()
+                try:
+                    await asyncio.wait_for(process.stdin.wait_closed(), timeout=2)
+                except (asyncio.TimeoutError, BrokenPipeError):
+                    pass
+            if process.returncode is None:
+                try:
+                    await asyncio.wait_for(process.wait(), timeout=3)
+                except asyncio.TimeoutError:
+                    process.kill()
+                    await process.wait()
+        if self.reader_task is not None:
+            try:
+                await asyncio.wait_for(self.reader_task, timeout=2)
+            except asyncio.TimeoutError:
+                self.reader_task.cancel()
+                await asyncio.gather(self.reader_task, return_exceptions=True)
+            self.reader_task = None
