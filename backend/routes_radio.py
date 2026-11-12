@@ -1143,24 +1143,28 @@ class PublicRadioBroadcaster:
 
     async def prepare_next_audio(self, current_item):
         """Select and fully decode the next item while the current item is on air."""
-        next_item = await advance(self.business_id, allow_recent_fallback=True)
-        if not next_item:
-            return None
-        next_audio = await self.load_item_audio(next_item)
-        next_pcm = await decode_to_pcm(
-            next_audio,
-            music=next_item.get("type") == "music",
-            duration_seconds=next_item.get("duration"),
-        )
-        if not next_pcm:
-            raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
-        # advance() persists the next item early so its media can be prepared.
-        # Keep the currently audible item as the public status until its PCM ends.
-        state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
-        state["current"] = current_item
-        state["updated_at"] = now_iso()
-        await db.radio_states.replace_one({"business_id": self.business_id}, state, upsert=True)
-        return next_item, next_pcm
+        try:
+            next_item = await advance(self.business_id, allow_recent_fallback=True)
+            if not next_item:
+                return None
+            next_audio = await self.load_item_audio(next_item)
+            next_pcm = await decode_to_pcm(
+                next_audio,
+                music=next_item.get("type") == "music",
+                duration_seconds=next_item.get("duration"),
+            )
+            if not next_pcm:
+                raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
+            return next_item, next_pcm
+        finally:
+            # advance() persists the next item early so its media can be prepared.
+            # Keep the currently audible item as the public status until its PCM ends.
+            state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
+            state["current"] = current_item
+            state["updated_at"] = now_iso()
+            await db.radio_states.replace_one(
+                {"business_id": self.business_id}, state, upsert=True
+            )
 
     async def run(self):
         encoder = ContinuousMP3Encoder(self.broadcast)
@@ -1196,7 +1200,12 @@ class PublicRadioBroadcaster:
                         self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
                     next_task = asyncio.create_task(self.prepare_next_audio(item))
-                    await encoder.write_pcm(pcm_data)
+                    try:
+                        await encoder.write_pcm(pcm_data)
+                    except BaseException:
+                        next_task.cancel()
+                        await asyncio.gather(next_task, return_exceptions=True)
+                        raise
                     if item.get("type") == "music":
                         await complete_music_playback(item, self.business_id)
 
