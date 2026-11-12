@@ -1122,7 +1122,7 @@ async def get_public_radio_broadcaster(token: str, business_id: str):
 
 
 # ---------------- public radio (token-based, no login) ----------------
-PUBLIC_MEDIA_KINDS = {"music", "cover", "ad_audio", "radio_background", "radio_jingle"}
+PUBLIC_MEDIA_KINDS = {"music", "cover", "ad_audio", "radio_background", "radio_jingle", "logo"}
 
 
 async def resolve_public_business(token: str):
@@ -1175,6 +1175,13 @@ async def public_file_is_playable(file_doc: dict, business_id: str) -> bool:
             "status": "ativa",
         }, {"_id": 1}))
 
+    if kind == "logo":
+        business = await db.businesses.find_one(
+            {"id": business_id, "logo_file_id": file_id},
+            {"_id": 1},
+        )
+        return bool(business)
+
     return False
 
 
@@ -1197,7 +1204,9 @@ def publicize_radio_item(item: dict, token: str) -> dict:
 async def public_radio_info(token: str):
     """Informações mínimas para abrir o player público, sem expor dados cadastrais."""
     business = await resolve_public_business(token)
-    return {"name": business.get("name") or "Rádio", "available": True}
+    logo_file_id = business.get("logo_file_id")
+    logo_url = f"/api/public/radio/{token}/media/{logo_file_id}" if logo_file_id else None
+    return {"name": business.get("name") or "Rádio", "logo_url": logo_url, "available": True}
 
 
 @router.post("/public/radio/{token}/next")
