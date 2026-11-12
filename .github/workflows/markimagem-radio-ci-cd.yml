@@ -86,6 +86,7 @@ jobs:
           cp frontend/src/context/audioTransition.js release/
           cp backend/routes_admin.py release/
           cp backend/routes_radio.py release/
+          cp backend/continuous_audio.py release/
           tar -czf release/build.tar.gz -C frontend build
 
       - name: Disponibilizar pacote para o deploy autorizado
@@ -305,6 +306,7 @@ jobs:
             release/audioTransition.js \
             release/routes_admin.py \
             release/routes_radio.py \
+            release/continuous_audio.py \
             release/build.tar.gz \
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
