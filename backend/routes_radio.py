@@ -185,7 +185,8 @@ async def next_background_music(state):
     state["last_background_music_id"] = selected["id"]
     await db.radio_background_music.update_one(
         {"id": selected["id"]},
-        {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
+        {"$inc": {"play_count": 1, "global_completed_play_count": 1},
+         "$set": {"last_played_at": now_iso()}},
     )
     return {
         "id": selected["id"],
@@ -881,7 +882,7 @@ async def complete_music_playback(item, business_id):
 
     active_clients = await count_active_radio_clients()
     threshold = music_retirement_threshold(active_clients)
-    play_count = int(track.get("play_count") or 0)
+    play_count = int(track.get("global_completed_play_count") or 0)
     if threshold <= 0 or play_count < threshold:
         return {"counted": True, "retired": False, "play_count": play_count,
                 "threshold": threshold, "active_clients": active_clients}
