@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112b"
+DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112c"
 PAYLOAD_DIR="$1"
 DEPLOY_SHA="$2"
 APP="/opt/markimagemradio-novo"
@@ -95,6 +95,14 @@ if [ ! -s "$BACKEND_RADIO_BASELINE" ]; then
     exit 1
   fi
   printf '%s\n' "$EXPECTED_INITIAL_BACKEND_RADIO" > "$BACKEND_RADIO_BASELINE"
+fi
+
+if [ ! -s "$CONTINUOUS_AUDIO_BASELINE" ]; then
+  if [ -e "$APP/$CONTINUOUS_AUDIO_FILE" ]; then
+    echo "ABORTADO: continuous_audio.py já existe, mas não há baseline registrado."
+    exit 1
+  fi
+  printf '%s\\n' "ABSENT" > "$CONTINUOUS_AUDIO_BASELINE"
 fi
 
 BASELINE_RADIO=$(cat "$RADIO_BASELINE")
@@ -344,7 +352,9 @@ printf '%s\n' "$(git -C "$APP" hash-object "$APP/$ADMIN_FILE")" > "$ADMIN_BASELI
 mv "$ADMIN_BASELINE.tmp" "$ADMIN_BASELINE"
 printf '%s\n' "$(git -C "$APP" hash-object "$APP/$BACKEND_RADIO_FILE")" > "$BACKEND_RADIO_BASELINE.tmp"
 mv "$BACKEND_RADIO_BASELINE.tmp" "$BACKEND_RADIO_BASELINE"
-chmod 600 "$RADIO_BASELINE" "$HELPER_BASELINE" "$ADMIN_BASELINE" "$BACKEND_RADIO_BASELINE"
+printf '%s\\n' "$(git -C "$APP" hash-object "$APP/$CONTINUOUS_AUDIO_FILE")" > "$CONTINUOUS_AUDIO_BASELINE.tmp"
+mv "$CONTINUOUS_AUDIO_BASELINE.tmp" "$CONTINUOUS_AUDIO_BASELINE"
+chmod 600 "$RADIO_BASELINE" "$HELPER_BASELINE" "$ADMIN_BASELINE" "$BACKEND_RADIO_BASELINE" "$CONTINUOUS_AUDIO_BASELINE"
 trap - ERR
 rm -rf "$STAGE" "$PAYLOAD_DIR"
 echo "PUBLICAÇÃO CONCLUÍDA."
