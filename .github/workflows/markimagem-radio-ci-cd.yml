@@ -158,13 +158,13 @@ jobs:
               echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
               exit 12
             fi
-            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"public-radio-backend-20261112b\"" /usr/local/sbin/markimagemradio-deploy; then
+            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"public-radio-backend-20261112c\"" /usr/local/sbin/markimagemradio-deploy; then
               echo "OK: marcador de versão do executor encontrado."
             else
               echo "FALHA: marcador de versão do executor ausente."
               exit 17
             fi
-            EXPECTED_EXECUTOR_BLOB="8194138b5a42bac339c8fc1677a9c66cd039f68c"
+            EXPECTED_EXECUTOR_BLOB="810ff2ae7c22f2dc2dd852e10451ab555ef5b957"
             ACTUAL_EXECUTOR_BLOB="$(git -C /opt/markimagemradio-novo hash-object /usr/local/sbin/markimagemradio-deploy)"
             echo "Executor instalado: $ACTUAL_EXECUTOR_BLOB"
             echo "Executor aprovado:   $EXPECTED_EXECUTOR_BLOB"
