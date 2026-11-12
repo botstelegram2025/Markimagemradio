@@ -773,6 +773,7 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
 
 MUSIC_FADE_START_OFFSET_SECONDS = 4.0
 MUSIC_FADE_DURATION_SECONDS = 1.5
+PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS = 8.0
 
 
 def music_fade_filter(duration_seconds):
@@ -996,10 +997,14 @@ class PublicRadioBroadcaster:
             task = self.prefetch_task
             self.prefetch_task = None
             try:
-                self.prefetched_sequence = await task
+                self.prefetched_sequence = await asyncio.wait_for(
+                    task, timeout=PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS
+                )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except (asyncio.TimeoutError, Exception):
+                # A preparação antecipada nunca pode bloquear a troca da programação.
+                # O fluxo abaixo tenta carregar o áudio diretamente como contingência.
                 self.prefetched_sequence = None
 
         prepared = self.prefetched_sequence
@@ -1068,14 +1073,17 @@ class PublicRadioBroadcaster:
 
                     audio_data = await self.load_item_audio(item)
                     if item.get("type") == "music":
-                        audio_data = await asyncio.to_thread(
-                            apply_music_fade_out, audio_data, item.get("duration")
-                        )
+                        # Começa a preparar o próximo intervalo antes do processamento
+                        # do fade, aproveitando também esse tempo para carregar o anúncio.
                         self.prefetched_sequence = None
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
+                            await asyncio.gather(self.prefetch_task, return_exceptions=True)
                         self.prefetch_task = asyncio.create_task(
                             self.prefetch_next_ad_audio()
+                        )
+                        audio_data = await asyncio.to_thread(
+                            apply_music_fade_out, audio_data, item.get("duration")
                         )
                     chunks = list(iter_mp3_stream_chunks(audio_data))
                     if not chunks:
