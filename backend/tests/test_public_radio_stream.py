@@ -17,6 +17,7 @@ TESTED_DEFINITIONS = {
     "should_insert_radio_jingle",
     "should_play_ad_after_jingle",
     "music_fade_filter",
+    "music_playback_duration",
     "get_radio_broadcaster",
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
@@ -37,8 +38,9 @@ test_namespace = {
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
     "PUBLIC_RADIO_BROADCASTERS": {},
     "DEFAULT_RADIO_JINGLE_INTERVAL_SONGS": 3,
-    "MUSIC_FADE_START_OFFSET_SECONDS": 2.0,
-    "MUSIC_FADE_DURATION_SECONDS": 1.0,
+    "MUSIC_FADE_START_OFFSET_SECONDS": 4.0,
+    "MUSIC_FADE_DURATION_SECONDS": 1.5,
+    "PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS": 8.0,
     "take_next_eligible_track": take_next_eligible_track,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
@@ -52,6 +54,7 @@ should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
 should_play_ad_after_jingle = test_namespace["should_play_ad_after_jingle"]
 normalize_radio_jingle_interval = test_namespace["normalize_radio_jingle_interval"]
 music_fade_filter = test_namespace["music_fade_filter"]
+music_playback_duration = test_namespace["music_playback_duration"]
 select_music_track = test_namespace["select_music_track"]
 
 
@@ -152,13 +155,14 @@ class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
         self.assertEqual(normalize_radio_jingle_interval(0), 1)
         self.assertEqual(normalize_radio_jingle_interval(99), 50)
 
-    def test_music_fade_starts_two_seconds_before_end_and_lasts_one_second(self):
+    def test_music_fade_starts_four_seconds_before_end_and_last_one_point_five_seconds(self):
         self.assertEqual(
             music_fade_filter(200),
-            "afade=t=out:st=198.000:d=1.000",
+            "afade=t=out:st=196.000:d=1.500",
         )
-        self.assertEqual(music_fade_filter(3), "afade=t=out:st=1.000:d=1.000")
-        self.assertIsNone(music_fade_filter(2))
+        self.assertEqual(music_playback_duration(200), 197.5)
+        self.assertEqual(music_playback_duration(3), 3)
+        self.assertIsNone(music_fade_filter(4))
         self.assertIsNone(music_fade_filter(None))
 
     def test_jingle_query_is_scoped_to_the_station_business(self):
