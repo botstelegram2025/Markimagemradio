@@ -80,6 +80,7 @@ export default function Dashboard() {
   }, []);
 
   useEffect(() => {
+    if (user?.role !== "superadmin") return undefined;
     let active = true;
     const loadPublicAudience = () => {
       api.get("/admin/public-radio/listeners")
@@ -141,7 +142,7 @@ export default function Dashboard() {
           <StatCard testid="stat-payments-pending" label="Pagamentos pendentes (mês)" value={d.payments_month.pendente} />
         </div>
       )}
-      <Panel
+      {user?.role === "superadmin" && <Panel
         title="Ouvintes das rádios públicas"
         action={<span className="text-xs text-slate-500">Atualização automática a cada 10 segundos</span>}
         testid="public-radio-audience-panel"
@@ -180,7 +181,7 @@ export default function Dashboard() {
           </div>
         )}
         <p className="mt-3 text-[11px] text-slate-500">A localização é aproximada e depende dos dados fornecidos pelo proxy de rede. Nenhum endereço IP é exibido ou armazenado neste monitor.</p>
-      </Panel>
+      </Panel>}
       <Panel
         title="Clientes online e reprodução ao vivo"
         action={<span className="text-xs text-slate-500">Atualização automática a cada 10 segundos</span>}
