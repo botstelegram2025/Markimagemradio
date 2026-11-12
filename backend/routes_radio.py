@@ -275,7 +275,9 @@ async def radio_break_due(business_id, state, rules, dt):
     ):
         return True
 
-    if rules.get("ads_paused"):
+    settings = radio_ad_interval_settings(rules)
+    ads_due = int(state.get("songs_since_break", 0) or 0) + 1 >= settings["music_per_interval"]
+    if not ads_due or rules.get("ads_paused"):
         return False
     return bool(await eligible_ads(business_id, dt))
 
