@@ -7,13 +7,17 @@ import { api } from "@/lib/api";
 export default function PublicRadio() {
   const { token } = useParams();
   const [status, setStatus] = useState("loading");
+  const [station, setStation] = useState({ name: "Rádio", logo_url: null });
 
   useEffect(() => {
     let active = true;
     setStatus("loading");
     api.get(`/public/radio/${encodeURIComponent(token)}`)
-      .then(() => {
-        if (active) setStatus("ready");
+      .then(({ data }) => {
+        if (active) {
+          setStation({ name: data?.name || "Rádio", logo_url: data?.logo_url || null });
+          setStatus("ready");
+        }
       })
       .catch(() => {
         if (active) setStatus("unavailable");
@@ -41,7 +45,7 @@ export default function PublicRadio() {
 
   return (
     <RadioProvider publicToken={token} enableAdOverlap>
-      <PublicRadioPlayer />
+      <PublicRadioPlayer stationName={station.name} logoUrl={station.logo_url} />
     </RadioProvider>
   );
 }
