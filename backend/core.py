@@ -214,20 +214,17 @@ async def read_file(file_doc: dict):
     return val
 
 
-async def delete_file_if_unreferenced(file_id: str) -> dict:
-    """Delete an ad-audio file only when no surviving application record references it.
+async def delete_file_if_unreferenced(file_id: str, allowed_kinds=("ad_audio",)) -> dict:
+    """Delete an allowed media file only when no surviving application record references it.
 
-    Call after clearing the ad audio reference and removing its own generation/version records.
-    Other ads, voice recordings, tracks, covers, business logos, and ad versions
-    protect shared files from deletion.
+    Call after clearing the owning record's file reference. Shared files remain protected.
+    The default remains ad_audio so existing callers retain their original safety boundary.
     """
     file_doc = await db.files.find_one({"id": file_id}, {"_id": 0})
     if not file_doc:
         return {"deleted": False, "reason": "missing_record"}
 
-    # This routine is deliberately restricted to ad audio. It must never sweep
-    # music, voice recordings, logos, or other application storage.
-    if file_doc.get("kind") != "ad_audio":
+    if file_doc.get("kind") not in set(allowed_kinds):
         return {"deleted": False, "reason": "protected_kind"}
 
     references = {
