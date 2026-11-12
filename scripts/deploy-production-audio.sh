@@ -9,6 +9,7 @@ RADIO_FILE="frontend/src/context/RadioContext.jsx"
 HELPER_FILE="frontend/src/context/audioTransition.js"
 ADMIN_FILE="backend/routes_admin.py"
 BACKEND_RADIO_FILE="backend/routes_radio.py"
+CONTINUOUS_AUDIO_FILE="backend/continuous_audio.py"
 EXPECTED_INITIAL_RADIO="af4cd1d43719d63d41870260f8c3691d8c5c8f40"
 EXPECTED_INITIAL_ADMIN="cc0b4f554991a52501635d552a9c1cfc0eae3279"
 EXPECTED_INITIAL_BACKEND_RADIO="37f52b0b3b83822b07759fae0e05481c6f1a239e"
@@ -18,6 +19,7 @@ RADIO_BASELINE="$STATE_DIR/RadioContext.blob"
 HELPER_BASELINE="$STATE_DIR/audioTransition.blob"
 ADMIN_BASELINE="$STATE_DIR/routes_admin.blob"
 BACKEND_RADIO_BASELINE="$STATE_DIR/routes_radio.blob"
+CONTINUOUS_AUDIO_BASELINE="$STATE_DIR/continuous_audio.blob"
 
 test -n "$PAYLOAD_DIR" && test -n "$DEPLOY_SHA"
 case "$PAYLOAD_DIR" in
@@ -31,6 +33,7 @@ test -f "$PAYLOAD_DIR/audioTransition.js" && test ! -L "$PAYLOAD_DIR/audioTransi
 test -f "$PAYLOAD_DIR/build.tar.gz" && test ! -L "$PAYLOAD_DIR/build.tar.gz"
 test -f "$PAYLOAD_DIR/routes_admin.py" && test ! -L "$PAYLOAD_DIR/routes_admin.py"
 test -f "$PAYLOAD_DIR/routes_radio.py" && test ! -L "$PAYLOAD_DIR/routes_radio.py"
+test -f "$PAYLOAD_DIR/continuous_audio.py" && test ! -L "$PAYLOAD_DIR/continuous_audio.py"
 [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA de publicação inválido."; exit 1; }
 test "$(id -u)" -eq 0 || { echo "O executor precisa ser executado como root."; exit 1; }
 test -d "$APP/.git"
@@ -40,6 +43,7 @@ test -s "$PAYLOAD_DIR/audioTransition.js"
 test -s "$PAYLOAD_DIR/build.tar.gz"
 test -s "$PAYLOAD_DIR/routes_admin.py"
 test -s "$PAYLOAD_DIR/routes_radio.py"
+test -s "$PAYLOAD_DIR/continuous_audio.py"
 
 echo "=== Validando os arquivos da versão aprovada ==="
 CURRENT_RADIO_BLOB=$(git -C "$APP" hash-object "$APP/$RADIO_FILE")
@@ -49,16 +53,19 @@ CURRENT_ADMIN_BLOB=$(git -C "$APP" hash-object "$APP/$ADMIN_FILE")
 NEW_ADMIN_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/routes_admin.py")
 CURRENT_BACKEND_RADIO_BLOB=$(git -C "$APP" hash-object "$APP/$BACKEND_RADIO_FILE")
 NEW_BACKEND_RADIO_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/routes_radio.py")
+NEW_CONTINUOUS_AUDIO_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/continuous_audio.py")
 mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 RADIO_BASELINE_WAS_PRESENT=0
 HELPER_BASELINE_WAS_PRESENT=0
 ADMIN_BASELINE_WAS_PRESENT=0
 BACKEND_RADIO_BASELINE_WAS_PRESENT=0
+CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT=0
 if [ -s "$RADIO_BASELINE" ]; then RADIO_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$HELPER_BASELINE" ]; then HELPER_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$ADMIN_BASELINE" ]; then ADMIN_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$BACKEND_RADIO_BASELINE" ]; then BACKEND_RADIO_BASELINE_WAS_PRESENT=1; fi
+if [ -s "$CONTINUOUS_AUDIO_BASELINE" ]; then CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT=1; fi
 
 if [ ! -s "$RADIO_BASELINE" ]; then
   if [ "$CURRENT_RADIO_BLOB" != "$EXPECTED_INITIAL_RADIO" ]; then
@@ -126,6 +133,23 @@ if [ "$CURRENT_BACKEND_RADIO_BLOB" != "$BASELINE_BACKEND_RADIO" ] && [ "$CURRENT
   echo "A alteração local foi preservada; nenhum arquivo será substituído."
   exit 1
 fi
+BASELINE_CONTINUOUS_AUDIO=$(cat "$CONTINUOUS_AUDIO_BASELINE")
+if [ -e "$APP/$CONTINUOUS_AUDIO_FILE" ]; then
+  CURRENT_CONTINUOUS_AUDIO_BLOB=$(git -C "$APP" hash-object "$APP/$CONTINUOUS_AUDIO_FILE")
+  if [ "$BASELINE_CONTINUOUS_AUDIO" != "ABSENT" ] &&
+     [ "$CURRENT_CONTINUOUS_AUDIO_BLOB" != "$BASELINE_CONTINUOUS_AUDIO" ] &&
+     [ "$CURRENT_CONTINUOUS_AUDIO_BLOB" != "$NEW_CONTINUOUS_AUDIO_BLOB" ]; then
+    echo "ABORTADO: continuous_audio.py foi alterado fora do deploy GitHub."
+    exit 1
+  fi
+  if [ "$BASELINE_CONTINUOUS_AUDIO" = "ABSENT" ] && [ "$CURRENT_CONTINUOUS_AUDIO_BLOB" != "$NEW_CONTINUOUS_AUDIO_BLOB" ]; then
+    echo "ABORTADO: continuous_audio.py local diverge do conteúdo aprovado."
+    exit 1
+  fi
+elif [ "$BASELINE_CONTINUOUS_AUDIO" != "ABSENT" ]; then
+  echo "ABORTADO: continuous_audio.py foi removido localmente após deploy anterior."
+  exit 1
+fi
 
 echo "=== Validando pacote de build gerado pelo GitHub Actions ==="
 if ! tar -tzf "$PAYLOAD_DIR/build.tar.gz" | awk '
@@ -154,6 +178,9 @@ fi
 if [ "$BACKEND_RADIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
   cp -a "$BACKEND_RADIO_BASELINE" "$BACKUP/state/routes_radio.blob"
 fi
+if [ "$CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
+  cp -a "$CONTINUOUS_AUDIO_BASELINE" "$BACKUP/state/continuous_audio.blob"
+fi
 
 echo "=== Extraindo build validado em área temporária ==="
 tar --no-same-owner --no-same-permissions -xzf "$PAYLOAD_DIR/build.tar.gz" -C "$STAGE"
@@ -172,6 +199,7 @@ test -x "$BACKEND_PYTHON" || {
 mkdir -p "$STAGE/backend"
 install -m 0644 "$PAYLOAD_DIR/routes_admin.py" "$STAGE/backend/routes_admin.py"
 install -m 0644 "$PAYLOAD_DIR/routes_radio.py" "$STAGE/backend/routes_radio.py"
+install -m 0644 "$PAYLOAD_DIR/continuous_audio.py" "$STAGE/backend/continuous_audio.py"
 (
   cd /
   env \
@@ -197,6 +225,7 @@ cp -a "$APP/$BACKEND_RADIO_FILE" "$BACKUP/routes_radio.py"
 
 SOURCE_INSTALL_STARTED=0
 BACKEND_INSTALL_STARTED=0
+CONTINUOUS_AUDIO_INSTALL_STARTED=0
 BUILD_INSTALL_STARTED=0
 STATE_INSTALL_STARTED=0
 rollback() {
@@ -219,6 +248,7 @@ rollback() {
   if [ "$BACKEND_INSTALL_STARTED" -eq 1 ]; then
     cp -a "$BACKUP/routes_admin.py" "$APP/$ADMIN_FILE"
     cp -a "$BACKUP/routes_radio.py" "$APP/$BACKEND_RADIO_FILE"
+    if [ "$CONTINUOUS_AUDIO_BASELINE" = "ABSENT" ]; then rm -f "$APP/$CONTINUOUS_AUDIO_FILE"; else cp -a "$BACKUP/continuous_audio.py" "$APP/$CONTINUOUS_AUDIO_FILE"; fi
     systemctl restart markimagemradio-backend.service
   fi
   if [ "$STATE_INSTALL_STARTED" -eq 1 ]; then
@@ -242,6 +272,11 @@ rollback() {
     else
       rm -f "$BACKEND_RADIO_BASELINE"
     fi
+    if [ "$CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
+      cp -a "$BACKUP/state/continuous_audio.blob" "$CONTINUOUS_AUDIO_BASELINE"
+    else
+      rm -f "$CONTINUOUS_AUDIO_BASELINE"
+    fi
   fi
   systemctl restart markimagemradio-frontend.service
   echo "Rollback executado. Backup: $BACKUP"
@@ -253,6 +288,8 @@ echo "=== Instalando os arquivos de backend, player e build aprovado ==="
 BACKEND_INSTALL_STARTED=1
 install -m 0644 "$PAYLOAD_DIR/routes_admin.py" "$APP/$ADMIN_FILE"
 install -m 0644 "$PAYLOAD_DIR/routes_radio.py" "$APP/$BACKEND_RADIO_FILE"
+CONTINUOUS_AUDIO_INSTALL_STARTED=1
+install -m 0644 "$PAYLOAD_DIR/continuous_audio.py" "$APP/$CONTINUOUS_AUDIO_FILE"
 SOURCE_INSTALL_STARTED=1
 install -m 0644 "$PAYLOAD_DIR/RadioContext.jsx" "$FRONTEND/src/context/RadioContext.jsx"
 install -m 0644 "$PAYLOAD_DIR/audioTransition.js" "$FRONTEND/src/context/audioTransition.js"
