@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
 
-from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 from mutagen.mp3 import MP3
