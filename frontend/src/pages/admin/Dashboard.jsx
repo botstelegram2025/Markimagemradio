@@ -99,7 +99,7 @@ export default function Dashboard() {
       active = false;
       window.clearInterval(timer);
     };
-  }, []);
+  }, [user?.role]);
   if (!d) return <Loading />;
   const s = d.subscriptions;
   return (
