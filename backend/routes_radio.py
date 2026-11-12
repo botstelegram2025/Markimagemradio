@@ -1141,40 +1141,80 @@ class PublicRadioBroadcaster:
                 )
         return audio_data
 
+    async def prepare_next_audio(self, current_item):
+        """Select and fully decode the next item while the current item is on air."""
+        next_item = await advance(self.business_id, allow_recent_fallback=True)
+        if not next_item:
+            return None
+        next_audio = await self.load_item_audio(next_item)
+        next_pcm = await decode_to_pcm(
+            next_audio,
+            music=next_item.get("type") == "music",
+            duration_seconds=next_item.get("duration"),
+        )
+        if not next_pcm:
+            raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
+        # advance() persists the next item early so its media can be prepared.
+        # Keep the currently audible item as the public status until its PCM ends.
+        state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
+        state["current"] = current_item
+        state["updated_at"] = now_iso()
+        await db.radio_states.replace_one({"business_id": self.business_id}, state, upsert=True)
+        return next_item, next_pcm
+
     async def run(self):
         encoder = ContinuousMP3Encoder(self.broadcast)
         try:
             await encoder.start()
+            item = await advance(self.business_id, allow_recent_fallback=True)
+            pcm_data = None
             while not self.stopped:
                 try:
                     await ensure_radio_broadcast_access(self.business_id)
-                    # Public and authenticated listeners share this one station-wide cursor.
-                    item = await advance(self.business_id, allow_recent_fallback=True)
                     if not item:
                         await asyncio.sleep(5)
+                        item = await advance(self.business_id, allow_recent_fallback=True)
                         continue
 
-                    audio_data = await self.load_item_audio(item)
+                    if pcm_data is None:
+                        audio_data = await self.load_item_audio(item)
+                        pcm_data = await decode_to_pcm(
+                            audio_data,
+                            music=item.get("type") == "music",
+                            duration_seconds=item.get("duration"),
+                        )
+                    if not pcm_data:
+                        raise RuntimeError("Não foi possível decodificar a peça para áudio PCM.")
+
                     if item.get("type") == "music":
-                        # Prepare the next break while this music is decoded to canonical PCM.
+                        # Prefetch the break and decode the next item before this
+                        # item reaches its final PCM frame.
                         self.prefetched_sequence = None
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
                             await asyncio.gather(self.prefetch_task, return_exceptions=True)
-                        self.prefetch_task = asyncio.create_task(
-                            self.prefetch_next_ad_audio()
-                        )
+                        self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
-                    pcm_data = await decode_to_pcm(
-                        audio_data,
-                        music=item.get("type") == "music",
-                        duration_seconds=item.get("duration"),
-                    )
-                    if not pcm_data:
-                        raise RuntimeError("Não foi possível decodificar a faixa para áudio PCM.")
+                    next_task = asyncio.create_task(self.prepare_next_audio(item))
                     await encoder.write_pcm(pcm_data)
                     if item.get("type") == "music":
                         await complete_music_playback(item, self.business_id)
+
+                    try:
+                        prepared = await next_task
+                    except Exception as exc:
+                        await log_error(
+                            "public_radio_next_item_prepare",
+                            f"{self.business_id}: {exc}",
+                            business_id=self.business_id,
+                        )
+                        prepared = None
+
+                    if prepared:
+                        item, pcm_data = prepared
+                    else:
+                        item = await advance(self.business_id, allow_recent_fallback=True)
+                        pcm_data = None
                 except HTTPException as exc:
                     if exc.status_code in (402, 403, 404):
                         self.stopped = True
@@ -1190,6 +1230,8 @@ class PublicRadioBroadcaster:
                         business_id=self.business_id,
                     )
                     await asyncio.sleep(0.25)
+                    item = await advance(self.business_id, allow_recent_fallback=True)
+                    pcm_data = None
         finally:
             if self.prefetch_task is not None and not self.prefetch_task.done():
                 self.prefetch_task.cancel()
