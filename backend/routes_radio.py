@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response, StreamingResponse
@@ -1141,7 +1142,9 @@ class PublicRadioBroadcaster:
         return audio_data
 
     async def run(self):
+        encoder = ContinuousMP3Encoder(self.broadcast)
         try:
+            await encoder.start()
             while not self.stopped:
                 try:
                     await ensure_radio_broadcast_access(self.business_id)
@@ -1153,8 +1156,7 @@ class PublicRadioBroadcaster:
 
                     audio_data = await self.load_item_audio(item)
                     if item.get("type") == "music":
-                        # Começa a preparar o próximo intervalo antes do processamento
-                        # do fade, aproveitando também esse tempo para carregar o anúncio.
+                        # Prepare the next break while this music is decoded to canonical PCM.
                         self.prefetched_sequence = None
                         if self.prefetch_task is not None and not self.prefetch_task.done():
                             self.prefetch_task.cancel()
@@ -1162,23 +1164,15 @@ class PublicRadioBroadcaster:
                         self.prefetch_task = asyncio.create_task(
                             self.prefetch_next_ad_audio()
                         )
-                        audio_data = await asyncio.to_thread(
-                            apply_music_fade_out, audio_data, item.get("duration")
-                        )
-                    chunks = list(iter_mp3_stream_chunks(audio_data))
-                    if not chunks:
-                        raise RuntimeError("Não foi possível identificar quadros MP3 válidos na faixa.")
 
-                    loop = asyncio.get_running_loop()
-                    next_deadline = loop.time()
-                    for chunk, duration in chunks:
-                        if self.stopped:
-                            return
-                        self.broadcast(chunk)
-                        next_deadline += duration
-                        # Use an absolute media clock so scheduler wake-up
-                        # overhead does not accumulate as drift over a song.
-                        await asyncio.sleep(max(0.0, next_deadline - loop.time()))
+                    pcm_data = await decode_to_pcm(
+                        audio_data,
+                        music=item.get("type") == "music",
+                        duration_seconds=item.get("duration"),
+                    )
+                    if not pcm_data:
+                        raise RuntimeError("Não foi possível decodificar a faixa para áudio PCM.")
+                    await encoder.write_pcm(pcm_data)
                     if item.get("type") == "music":
                         await complete_music_playback(item, self.business_id)
                 except HTTPException as exc:
@@ -1199,8 +1193,10 @@ class PublicRadioBroadcaster:
         finally:
             if self.prefetch_task is not None and not self.prefetch_task.done():
                 self.prefetch_task.cancel()
+                await asyncio.gather(self.prefetch_task, return_exceptions=True)
             self.prefetch_task = None
             self.prefetched_sequence = None
+            await encoder.close()
             async with self.lock:
                 if self.task is asyncio.current_task():
                     self.task = None
