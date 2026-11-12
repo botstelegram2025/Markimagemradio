@@ -23,6 +23,8 @@ export default function Dashboard() {
   const [dashboardWarning, setDashboardWarning] = useState(false);
   const [live, setLive] = useState({ clients: [], online: 0, users_online_total: 0, updated_at: null });
   const [liveError, setLiveError] = useState(false);
+  const [publicAudience, setPublicAudience] = useState({ total_listeners: 0, stations: [], updated_at: null });
+  const [publicAudienceError, setPublicAudienceError] = useState(false);
   const { user } = useAuth();
 
   const loadDashboard = useCallback(() => {
@@ -76,6 +78,27 @@ export default function Dashboard() {
       window.clearInterval(timer);
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const loadPublicAudience = () => {
+      api.get("/admin/public-radio/listeners")
+        .then((r) => {
+          if (!active) return;
+          setPublicAudience(r.data || { total_listeners: 0, stations: [] });
+          setPublicAudienceError(false);
+        })
+        .catch(() => {
+          if (active) setPublicAudienceError(true);
+        });
+    };
+    loadPublicAudience();
+    const timer = window.setInterval(loadPublicAudience, 10000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, []);
   if (!d) return <Loading />;
   const s = d.subscriptions;
   return (
@@ -118,6 +141,46 @@ export default function Dashboard() {
           <StatCard testid="stat-payments-pending" label="Pagamentos pendentes (mês)" value={d.payments_month.pendente} />
         </div>
       )}
+      <Panel
+        title="Ouvintes das rádios públicas"
+        action={<span className="text-xs text-slate-500">Atualização automática a cada 10 segundos</span>}
+        testid="public-radio-audience-panel"
+      >
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <div className="rounded-xl border border-emerald-500/20 bg-emerald-500/5 px-4 py-3">
+            <p className="text-xs text-slate-400">Ouvintes simultâneos</p>
+            <p className="mt-1 text-3xl font-bold text-emerald-300" data-testid="public-radio-total-listeners">{publicAudience.total_listeners || 0}</p>
+          </div>
+          <p className="text-xs text-slate-500">Conta conexões ativas ao áudio público, não apenas pessoas com a página aberta.</p>
+        </div>
+        {publicAudienceError && <p className="mb-3 text-xs text-amber-300">Não foi possível atualizar a audiência agora. Uma nova tentativa será feita automaticamente.</p>}
+        {publicAudience.stations?.length ? (
+          <div className="space-y-3">
+            {publicAudience.stations.map((station) => (
+              <article key={station.business_id} className="rounded-xl border border-border bg-background/40 p-4" data-testid={`public-radio-station-${station.business_id}`}>
+                <div className="flex items-center justify-between gap-3">
+                  <p className="font-semibold">{station.business_name}</p>
+                  <span className="rounded-full bg-emerald-500/10 px-3 py-1 text-sm font-semibold text-emerald-300">
+                    {station.listeners} {station.listeners === 1 ? "ouvinte" : "ouvintes"}
+                  </span>
+                </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {station.locations?.map((entry, index) => (
+                    <span key={`${station.business_id}-${index}`} className="rounded-lg bg-secondary/50 px-2.5 py-1.5 text-xs text-slate-300">
+                      {entry.location || "Localização não disponível"}
+                    </span>
+                  ))}
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="rounded-xl border border-dashed border-border px-4 py-7 text-center text-sm text-slate-500" data-testid="public-radio-audience-empty">
+            Nenhum ouvinte conectado às rádios públicas neste momento.
+          </div>
+        )}
+        <p className="mt-3 text-[11px] text-slate-500">A localização é aproximada e depende dos dados fornecidos pelo proxy de rede. Nenhum endereço IP é exibido ou armazenado neste monitor.</p>
+      </Panel>
       <Panel
         title="Clientes online e reprodução ao vivo"
         action={<span className="text-xs text-slate-500">Atualização automática a cada 10 segundos</span>}
