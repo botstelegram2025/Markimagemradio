@@ -986,16 +986,26 @@ class PublicRadioBroadcaster:
         self.token = None
         self.business_id = business_id
         self.subscribers = set()
+        # Somente conexões do player público entram na audiência pública.
+        # Metadados geográficos são aproximados e nunca guardam IP do ouvinte.
+        self.public_listener_metadata = {}
         self.task = None
         self.lock = asyncio.Lock()
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
 
-    async def subscribe(self):
+    async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
         async with self.lock:
             self.subscribers.add(queue)
+            if public_listener:
+                self.public_listener_metadata[queue] = {
+                    "city": public_listener.get("city"),
+                    "region": public_listener.get("region"),
+                    "country": public_listener.get("country"),
+                    "connected_at": now_iso(),
+                }
             if self.task is None or self.task.done():
                 self.stopped = False
                 self.task = asyncio.create_task(self.run())
@@ -1004,6 +1014,13 @@ class PublicRadioBroadcaster:
     async def unsubscribe(self, queue):
         async with self.lock:
             self.subscribers.discard(queue)
+            self.public_listener_metadata.pop(queue, None)
+
+    def public_audience_snapshot(self):
+        return {
+            "listeners": len(self.public_listener_metadata),
+            "locations": list(self.public_listener_metadata.values()),
+        }
 
     def broadcast(self, chunk):
         for queue in tuple(self.subscribers):
@@ -1012,6 +1029,7 @@ class PublicRadioBroadcaster:
             except asyncio.QueueFull:
                 # A slow client must not delay the station for everyone else.
                 self.subscribers.discard(queue)
+                self.public_listener_metadata.pop(queue, None)
                 while not queue.empty():
                     try:
                         queue.get_nowait()
@@ -1433,8 +1451,8 @@ async def public_radio_ad_due(token: str):
 
 
 
-async def shared_radio_stream_response(broadcaster):
-    queue = await broadcaster.subscribe()
+async def shared_radio_stream_response(broadcaster, public_listener=None):
+    queue = await broadcaster.subscribe(public_listener=public_listener)
 
     async def stream():
         try:
@@ -1505,12 +1523,59 @@ async def public_radio_live_status(token: str):
     return status
 
 
+def public_listener_location(request: Request):
+    """Lê somente cabeçalhos geográficos de proxy confiável (Cloudflare); não guarda IP."""
+    city = request.headers.get("cf-ipcity")
+    region = request.headers.get("cf-region")
+    country = request.headers.get("cf-ipcountry")
+    return {
+        "city": city[:100] if city else None,
+        "region": region[:100] if region else None,
+        "country": country[:10] if country else None,
+    }
+
+
 @router.get("/public/radio/{token}/live")
-async def public_radio_live(token: str):
-    """Player público assina a mesma transmissão contínua do player privado."""
+async def public_radio_live(token: str, request: Request):
+    """Player público assina a transmissão compartilhada e registra presença até desconectar."""
     business = await resolve_public_business(token)
     broadcaster = get_radio_broadcaster(business["id"])
-    return await shared_radio_stream_response(broadcaster)
+    return await shared_radio_stream_response(
+        broadcaster,
+        public_listener=public_listener_location(request),
+    )
+
+
+@router.get("/admin/public-radio/listeners")
+async def admin_public_radio_listeners(user=Depends(require_roles(ROLE_SUPER))):
+    """Audiência simultânea por rádio; somente Administrador Master pode consultar."""
+    businesses = await db.businesses.find(
+        {"status": "ativo"}, {"_id": 0, "id": 1, "name": 1}
+    ).to_list(10000)
+    names = {row["id"]: row.get("name") or "Rádio" for row in businesses}
+    stations = []
+    total = 0
+    for business_id, broadcaster in list(PUBLIC_RADIO_BROADCASTERS.items()):
+        snapshot = broadcaster.public_audience_snapshot()
+        count = snapshot["listeners"]
+        if not count:
+            continue
+        total += count
+        locations = []
+        for location in snapshot["locations"]:
+            label = ", ".join(
+                part for part in (location.get("city"), location.get("region"), location.get("country"))
+                if part
+            ) or "Localização não disponível"
+            locations.append({"location": label, "connected_at": location.get("connected_at")})
+        stations.append({
+            "business_id": business_id,
+            "business_name": names.get(business_id, "Rádio"),
+            "listeners": count,
+            "locations": locations,
+        })
+    stations.sort(key=lambda row: (-row["listeners"], row["business_name"].lower()))
+    return {"total_listeners": total, "stations": stations, "updated_at": now_iso()}
 
 
 @router.get("/public/radio/{token}/media/{file_id}")
