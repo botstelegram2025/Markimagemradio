@@ -14,6 +14,8 @@ TESTED_DEFINITIONS = {
     "preview_next_ad",
     "select_music_track",
     "normalize_radio_jingle_interval",
+    "normalize_interval_count",
+    "radio_ad_interval_settings",
     "should_insert_radio_jingle",
     "should_play_ad_after_jingle",
     "music_fade_filter",
@@ -55,6 +57,7 @@ get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
 should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
 should_play_ad_after_jingle = test_namespace["should_play_ad_after_jingle"]
 normalize_radio_jingle_interval = test_namespace["normalize_radio_jingle_interval"]
+radio_ad_interval_settings = test_namespace["radio_ad_interval_settings"]
 music_fade_filter = test_namespace["music_fade_filter"]
 music_playback_duration = test_namespace["music_playback_duration"]
 music_retirement_threshold = test_namespace["music_retirement_threshold"]
@@ -148,6 +151,19 @@ class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
 
         self.assertIsNot(first, second)
         self.assertEqual(len(test_namespace["PUBLIC_RADIO_BROADCASTERS"]), 2)
+
+    def test_master_ad_interval_settings_are_normalized_and_station_specific(self):
+        first = radio_ad_interval_settings({"music_per_interval": 2, "ads_per_interval": 2})
+        second = radio_ad_interval_settings({"music_per_interval": 5, "ads_per_interval": 1})
+        self.assertEqual(first, {"music_per_interval": 2, "ads_per_interval": 2})
+        self.assertEqual(second, {"music_per_interval": 5, "ads_per_interval": 1})
+        self.assertEqual(radio_ad_interval_settings({}), {
+            "music_per_interval": 1, "ads_per_interval": 1
+        })
+        self.assertEqual(
+            radio_ad_interval_settings({"music_per_interval": 0, "ads_per_interval": 99}),
+            {"music_per_interval": 1, "ads_per_interval": 50},
+        )
 
     def test_jingle_uses_the_customer_song_interval_and_is_independent_of_ads(self):
         self.assertTrue(should_insert_radio_jingle(3, 3, True, True))

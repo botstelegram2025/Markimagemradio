@@ -14,6 +14,10 @@ export default function Programming() {
   const [clients, setClients] = useState([]);
   const [biz, setBiz] = useState("");
   const [hist, setHist] = useState([]);
+  const [role, setRole] = useState("");
+  const [musicPerInterval, setMusicPerInterval] = useState(1);
+  const [adsPerInterval, setAdsPerInterval] = useState(1);
+  const [savingInterval, setSavingInterval] = useState(false);
   const load = useCallback(async () => {
     const [a, v] = await Promise.all([api.get("/admin/playlists/active"), api.get("/admin/playlists")]);
     setD(a.data);
@@ -22,10 +26,33 @@ export default function Programming() {
   useEffect(() => {
     load();
     api.get("/admin/clients").then((r) => setClients(r.data));
+    api.get("/auth/me").then((r) => setRole(r.data?.role || "")).catch(() => setRole(""));
   }, [load]);
   useEffect(() => {
     api.get("/admin/playback", { params: { business_id: biz } }).then((r) => setHist(r.data));
+    if (biz) {
+      api.get("/admin/programming/rules", { params: { business_id: biz } }).then((r) => {
+        setMusicPerInterval(Number(r.data?.music_per_interval || 1));
+        setAdsPerInterval(Number(r.data?.ads_per_interval || 1));
+      });
+    }
   }, [biz]);
+  const saveInterval = async () => {
+    if (!biz) return;
+    setSavingInterval(true);
+    try {
+      const music = Math.max(1, Math.min(50, Number(musicPerInterval) || 1));
+      const ads = Math.max(1, Math.min(50, Number(adsPerInterval) || 1));
+      await api.put("/admin/programming/rules", { enabled: true, music_per_interval: music, ads_per_interval: ads }, { params: { business_id: biz } });
+      setMusicPerInterval(music);
+      setAdsPerInterval(ads);
+      toast.success("Intervalo de programação salvo para esta rádio.");
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setSavingInterval(false);
+    }
+  };
   const rebuild = async () => {
     try {
       const { data } = await api.post("/admin/playlists/build");
@@ -50,6 +77,20 @@ export default function Programming() {
         <div className="max-w-sm mb-4"><NativeSelect testid="programming-business-select" value={biz} onChange={setBiz}><option value="">Selecione o cliente…</option>{clients.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</NativeSelect></div>
         {biz && <RadioProvider key={biz} businessId={biz}><RadioPlayer stationName={`Monitorando: ${clients.find((c) => c.id === biz)?.name}`} /></RadioProvider>}
       </Panel>
+      {role === "superadmin" && biz && (
+        <Panel title="Intervalo de músicas e anúncios (Administrador Master)">
+          <p className="text-sm text-slate-400 mb-4">Configuração exclusiva desta rádio. O administrador do estabelecimento não pode alterar estes valores.</p>
+          <div className="grid sm:grid-cols-2 gap-4 max-w-xl">
+            <label className="text-sm text-slate-300">Quantidade de músicas por intervalo
+              <input aria-label="Quantidade de músicas por intervalo" type="number" min="1" max="50" value={musicPerInterval} onChange={(e) => setMusicPerInterval(e.target.value)} className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-white" />
+            </label>
+            <label className="text-sm text-slate-300">Quantidade de anúncios por intervalo
+              <input aria-label="Quantidade de anúncios por intervalo" type="number" min="1" max="50" value={adsPerInterval} onChange={(e) => setAdsPerInterval(e.target.value)} className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-white" />
+            </label>
+          </div>
+          <div className="mt-4"><Button onClick={saveInterval} disabled={savingInterval}>{savingInterval ? "Salvando..." : "Salvar configuração desta rádio"}</Button></div>
+        </Panel>
+      )}
       <div className="grid lg:grid-cols-2 gap-6">
         <Panel title="Músicas disponíveis para reprodução aleatória">
           <p className="text-xs text-slate-400 mb-3">Esta tabela mostra as faixas disponíveis, não a ordem de execução. Cada estabelecimento tem sua própria sequência aleatória; as faixas só voltam ao próximo ciclo e continuam respeitando a proteção das últimas três horas.</p>

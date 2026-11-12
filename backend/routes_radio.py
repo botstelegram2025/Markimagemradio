@@ -29,8 +29,26 @@ DEFAULT_RULES = {
     "ads_paused": False,
     "dayparts": [],
     "enabled": True,
+    # Intervalo de veiculação definido pelo Administrador Master por rádio.
+    "music_per_interval": 1,
+    "ads_per_interval": 1,
 }
 RULE_KEYS = tuple(DEFAULT_RULES)
+
+
+def normalize_interval_count(value, default=1, maximum=50):
+    try:
+        count = int(value)
+    except (TypeError, ValueError):
+        count = default
+    return max(1, min(maximum, count))
+
+
+def radio_ad_interval_settings(rules):
+    return {
+        "music_per_interval": normalize_interval_count(rules.get("music_per_interval", 1)),
+        "ads_per_interval": normalize_interval_count(rules.get("ads_per_interval", 1)),
+    }
 
 async def get_rules(business_id):
     g = await db.programming_rules.find_one({"scope": "global"}, P) or {}
@@ -257,7 +275,9 @@ async def radio_break_due(business_id, state, rules, dt):
     ):
         return True
 
-    if rules.get("ads_paused"):
+    settings = radio_ad_interval_settings(rules)
+    ads_due = int(state.get("songs_since_break", 0) or 0) + 1 >= settings["music_per_interval"]
+    if not ads_due or rules.get("ads_paused"):
         return False
     return bool(await eligible_ads(business_id, dt))
 
@@ -291,24 +311,35 @@ async def next_radio_jingle(state, business_id):
 async def advance(business_id, allow_recent_fallback=False):
     dt = local_now()
     rules = await get_rules(business_id)
+    interval = radio_ad_interval_settings(rules)
+    music_target = interval["music_per_interval"]
+    ads_target = interval["ads_per_interval"]
     state = await db.radio_states.find_one({"business_id": business_id}, P) or \
         {"business_id": business_id, "pos": 0, "songs_since_break": 0, "songs_since_jingle": 0,
-         "ad_queue": [], "recent_tracks": []}
+         "ads_remaining_in_break": 0, "ad_queue": [], "recent_tracks": []}
     state.pop("_wait_for_tracks_3h", None)
 
-    if state.get("sequence_version") != "music_jingle_interval_v2":
-        state["songs_since_jingle"] = 0
-        state["sequence_version"] = "music_jingle_interval_v2"
+    if state.get("sequence_version") != "music_ad_interval_v3":
+        # Migração segura: começa um novo ciclo sem herdar a contagem antiga
+        # que podia disparar anúncios a cada música.
+        state["songs_since_break"] = 0
+        state["ads_remaining_in_break"] = 0
+        state["pending_ad_after_jingle"] = False
+        state["sequence_version"] = "music_ad_interval_v3"
 
     item = None
     previous_item = state.get("current") or {}
     previous_type = previous_item.get("type")
 
-    # O intervalo é decidido ao fim da música. Se houver vinheta programada,
-    # ela toca primeiro e o anúncio elegível do mesmo intervalo fica pendente.
     if previous_type == "music":
+        # A música recém-finalizada completa a contagem do intervalo.
+        state["songs_since_break"] = int(state.get("songs_since_break", 0) or 0) + 1
         state["pending_ad_after_jingle"] = False
         ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
+        break_due = state["songs_since_break"] >= music_target and bool(ads)
+        if break_due:
+            state["ads_remaining_in_break"] = min(ads_target, len(ads))
+
         jingle_settings = await get_radio_jingle_settings(business_id)
         active_jingles = await db.radio_jingles.find(
             {"business_id": business_id, "status": "ativa"}, {"id": 1, "_id": 0}
@@ -322,28 +353,50 @@ async def advance(business_id, allow_recent_fallback=False):
             jingle = await next_radio_jingle(state, business_id)
             if jingle:
                 item = ("jingle", jingle)
-                state["pending_ad_after_jingle"] = bool(ads)
+                state["pending_ad_after_jingle"] = bool(break_due)
                 state["songs_since_jingle"] = 0
-                state["songs_since_break"] = 0
 
-        # Se não houver vinheta para este intervalo, toca o anúncio normalmente.
-        if not item and ads:
+        # Sem vinheta pendente, inicia o intervalo de anúncios imediatamente.
+        if not item and break_due:
             ad = select_next_ad(state, ads)
             if ad:
                 item = ("ad", ad)
-                state["songs_since_break"] = 0
+                state["ads_remaining_in_break"] = max(0, int(state.get("ads_remaining_in_break", 1)) - 1)
+                if state["ads_remaining_in_break"] == 0:
+                    state["songs_since_break"] = 0
 
-    # A vinheta não consome nem substitui o anúncio: ele é executado em seguida.
+    # Se uma vinheta coincidiu com o intervalo comercial, o primeiro anúncio
+    # entra imediatamente depois dela.
     elif should_play_ad_after_jingle(
         previous_type, state.get("pending_ad_after_jingle", False)
     ):
         state["pending_ad_after_jingle"] = False
         if not rules.get("ads_paused"):
             ads = await eligible_ads(business_id, dt)
-            ad = select_next_ad(state, ads)
+            ad = select_next_ad(state, ads) if ads else None
             if ad:
                 item = ("ad", ad)
+                state["ads_remaining_in_break"] = max(0, int(state.get("ads_remaining_in_break", 1)) - 1)
+                if state["ads_remaining_in_break"] == 0:
+                    state["songs_since_break"] = 0
+            else:
+                state["ads_remaining_in_break"] = 0
                 state["songs_since_break"] = 0
+
+    # Continua a quantidade de anúncios configurada, sem exigir outra música.
+    elif previous_type == "ad" and int(state.get("ads_remaining_in_break", 0) or 0) > 0:
+        ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
+        ad = select_next_ad(state, ads) if ads else None
+        if ad:
+            item = ("ad", ad)
+            state["ads_remaining_in_break"] = max(0, int(state.get("ads_remaining_in_break", 0)) - 1)
+            if state["ads_remaining_in_break"] == 0:
+                state["songs_since_break"] = 0
+        else:
+            # Se não houver anúncios elegíveis suficientes, encerra o intervalo
+            # sem repetir ou veicular peças pausadas/vencidas.
+            state["ads_remaining_in_break"] = 0
+            state["songs_since_break"] = 0
 
     if not item:
         track, state = await next_track(
@@ -353,7 +406,6 @@ async def advance(business_id, allow_recent_fallback=False):
         if track:
             item = ("music", track)
             state["songs_since_jingle"] = int(state.get("songs_since_jingle", 0) or 0) + 1
-            state["songs_since_break"] = 1
             state["recent_tracks"] = ([track["id"]] + state.get("recent_tracks", []))[:20]
 
     if not item:
