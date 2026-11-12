@@ -838,6 +838,13 @@ def apply_music_fade_out(audio_data: bytes, duration_seconds) -> bytes:
 MUSIC_PLAYS_PER_ACTIVE_CLIENT = 40
 
 
+def music_retirement_threshold(active_clients):
+    try:
+        return max(0, int(active_clients)) * MUSIC_PLAYS_PER_ACTIVE_CLIENT
+    except (TypeError, ValueError):
+        return 0
+
+
 async def count_active_radio_clients():
     """Count businesses with radio enabled and subscription access currently valid."""
     active_businesses = await db.businesses.find(
@@ -873,7 +880,7 @@ async def complete_music_playback(item, business_id):
         return {"counted": True, "retired": False, "reason": "track_no_longer_active"}
 
     active_clients = await count_active_radio_clients()
-    threshold = active_clients * MUSIC_PLAYS_PER_ACTIVE_CLIENT
+    threshold = music_retirement_threshold(active_clients)
     play_count = int(track.get("play_count") or 0)
     if threshold <= 0 or play_count < threshold:
         return {"counted": True, "retired": False, "play_count": play_count,
