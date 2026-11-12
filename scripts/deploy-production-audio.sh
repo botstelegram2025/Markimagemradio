@@ -102,7 +102,7 @@ if [ ! -s "$CONTINUOUS_AUDIO_BASELINE" ]; then
     echo "ABORTADO: continuous_audio.py já existe, mas não há baseline registrado."
     exit 1
   fi
-  printf '%s\\n' "ABSENT" > "$CONTINUOUS_AUDIO_BASELINE"
+  printf '%s\n' "ABSENT" > "$CONTINUOUS_AUDIO_BASELINE"
 fi
 
 BASELINE_RADIO=$(cat "$RADIO_BASELINE")
@@ -352,7 +352,7 @@ printf '%s\n' "$(git -C "$APP" hash-object "$APP/$ADMIN_FILE")" > "$ADMIN_BASELI
 mv "$ADMIN_BASELINE.tmp" "$ADMIN_BASELINE"
 printf '%s\n' "$(git -C "$APP" hash-object "$APP/$BACKEND_RADIO_FILE")" > "$BACKEND_RADIO_BASELINE.tmp"
 mv "$BACKEND_RADIO_BASELINE.tmp" "$BACKEND_RADIO_BASELINE"
-printf '%s\\n' "$(git -C "$APP" hash-object "$APP/$CONTINUOUS_AUDIO_FILE")" > "$CONTINUOUS_AUDIO_BASELINE.tmp"
+printf '%s\n' "$(git -C "$APP" hash-object "$APP/$CONTINUOUS_AUDIO_FILE")" > "$CONTINUOUS_AUDIO_BASELINE.tmp"
 mv "$CONTINUOUS_AUDIO_BASELINE.tmp" "$CONTINUOUS_AUDIO_BASELINE"
 chmod 600 "$RADIO_BASELINE" "$HELPER_BASELINE" "$ADMIN_BASELINE" "$BACKEND_RADIO_BASELINE" "$CONTINUOUS_AUDIO_BASELINE"
 trap - ERR
