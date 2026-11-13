@@ -4,6 +4,11 @@ import io
 import os
 import re
 import zipfile
+import ipaddress
+import socket
+from urllib.parse import urlparse, unquote
+
+import httpx
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from mutagen.mp3 import MP3, HeaderNotFoundError
@@ -198,6 +203,77 @@ async def upload_zip(file: UploadFile = File(...), genre: str = Form(""), packag
 
     name = package_name or re.sub(r"\.zip$", "", file.filename or "Pacote", flags=re.I)
     return await finalize_package(pkg_id, name, "zip", results, user)
+
+
+def _validate_public_audio_url(raw_url: str):
+    parsed = urlparse((raw_url or "").strip())
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(400, "Informe um endereço HTTPS público e válido.")
+    host = parsed.hostname.lower().rstrip(".")
+    if host in {"youtube.com", "www.youtube.com", "m.youtube.com", "youtu.be", "music.youtube.com"} or host.endswith(".youtube.com"):
+        raise HTTPException(400, "Links de páginas do YouTube não fornecem um arquivo de áudio para importação. Para conteúdo próprio/autorizado, exporte o áudio por um meio permitido e envie o MP3 ou use um link HTTPS direto para o arquivo.")
+    if not parsed.path.lower().endswith(".mp3"):
+        raise HTTPException(400, "O endereço precisa apontar diretamente para um arquivo .mp3.")
+    try:
+        addresses = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+        ips = {ipaddress.ip_address(item[4][0]) for item in addresses}
+    except Exception:
+        raise HTTPException(400, "Não foi possível validar o endereço informado.")
+    if not ips or any(not ip.is_global for ip in ips):
+        raise HTTPException(400, "O endereço informado não é um servidor público permitido.")
+    return parsed
+
+
+@router.post("/admin/music/import-audio-url")
+async def import_audio_url(
+    url: str = Form(...),
+    genre: str = Form(""),
+    package_name: str = Form(""),
+    authorized: bool = Form(False),
+    user=Depends(staff),
+):
+    if not authorized:
+        raise HTTPException(400, "Confirme que possui autorização para usar este áudio.")
+    parsed = _validate_public_audio_url(url)
+    filename = os.path.basename(unquote(parsed.path)) or "audio-importado.mp3"
+    if len(filename) > 180:
+        filename = filename[-180:]
+    data = bytearray()
+    try:
+        timeout = httpx.Timeout(25.0, connect=8.0)
+        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False, trust_env=False) as client:
+            async with client.stream("GET", url, headers={"User-Agent": "MarkImagemRadio/1.0"}) as response:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    raise HTTPException(400, "Redirecionamentos não são aceitos. Informe o link direto do arquivo MP3.")
+                if response.status_code != 200:
+                    raise HTTPException(400, f"O servidor do áudio respondeu com HTTP {response.status_code}.")
+                content_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
+                if content_type not in ("audio/mpeg", "audio/mp3", "application/octet-stream", ""):
+                    raise HTTPException(400, "O endereço não entregou um arquivo de áudio MP3.")
+                content_length = response.headers.get("content-length")
+                if content_length and int(content_length) > MAX_FILE:
+                    raise HTTPException(413, "O MP3 ultrapassa o limite de 30 MB.")
+                async for chunk in response.aiter_bytes():
+                    data.extend(chunk)
+                    if len(data) > MAX_FILE:
+                        raise HTTPException(413, "O MP3 ultrapassa o limite de 30 MB.")
+    except HTTPException:
+        raise
+    except httpx.TimeoutException:
+        raise HTTPException(408, "Tempo esgotado ao obter o arquivo de áudio.")
+    except httpx.HTTPError:
+        raise HTTPException(400, "Não foi possível obter o arquivo pelo endereço informado.")
+
+    pkg_id = new_id()
+    status, track_id, reason = await ingest_mp3(bytes(data), filename, genre, pkg_id, user)
+    result = await finalize_package(
+        pkg_id,
+        package_name.strip() or os.path.splitext(filename)[0] or "Importação por link",
+        "authorized_audio_url",
+        [{"file": filename, "status": status, "track_id": track_id, "reason": reason}],
+        user,
+    )
+    return result
 
 
 @router.get("/admin/music/tracks")
