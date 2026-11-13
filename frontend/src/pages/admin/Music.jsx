@@ -13,6 +13,37 @@ function Importer({ onDone }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const [audioUrl, setAudioUrl] = useState("");
+  const [authorized, setAuthorized] = useState(false);
+  const [urlBusy, setUrlBusy] = useState(false);
+  const importUrl = async () => {
+    if (!audioUrl.trim() || !authorized) return;
+    const fd = new FormData();
+    fd.append("url", audioUrl.trim());
+    fd.append("genre", genre);
+    fd.append("package_name", name);
+    fd.append("authorized", "true");
+    setUrlBusy(true);
+    setResult(null);
+    try {
+      const { data } = await api.post("/admin/music/import-audio-url", fd, { timeout: 60000 });
+      setResult(data);
+      if (data.accepted) {
+        toast.success("Música cadastrada e playlist atualizada");
+        setAudioUrl("");
+        setAuthorized(false);
+        onDone();
+      } else if (data.duplicates?.length) {
+        toast.info("Essa música já está cadastrada na biblioteca");
+      } else {
+        toast.error(data.rejected?.[0]?.reason || "Não foi possível importar o áudio");
+      }
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setUrlBusy(false);
+    }
+  };
   const send = async (files, zip) => {
     if (!files?.length) return;
     setBusy(true);
@@ -42,6 +73,23 @@ function Importer({ onDone }) {
       <div className="flex flex-wrap gap-3 mt-4">
         <label className="relative inline-flex overflow-hidden"><input type="file" multiple accept=".mp3,audio/mpeg,audio/*" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" disabled={busy} onChange={(e) => send(e.target.files, false)} data-testid="music-upload-files-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-primary text-white text-sm cursor-pointer"><Upload className="w-4 h-4 mr-2" />{busy ? "Processando…" : "Enviar MP3 (lote)"}</span></label>
         <label className="relative inline-flex overflow-hidden"><input type="file" accept=".zip,application/zip" className="absolute inset-0 h-full w-full opacity-0 cursor-pointer" disabled={busy} onChange={(e) => send(e.target.files, true)} data-testid="music-upload-zip-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><FileArchive className="w-4 h-4 mr-2" />Enviar pacote ZIP</span></label>
+      </div>
+      <div className="mt-5 rounded-xl border border-border p-4 space-y-3" data-testid="music-import-by-link">
+        <div>
+          <p className="font-semibold text-sm">Adicionar pelo link de áudio</p>
+          <p className="text-xs text-slate-400 mt-1">Cole um link HTTPS direto para um arquivo MP3 público. Links de páginas do YouTube não permitem importar o áudio diretamente por este recurso.</p>
+        </div>
+        <Field label="Link direto do arquivo MP3">
+          <Input data-testid="music-audio-url-input" type="url" placeholder="https://site.com.br/audio/musica.mp3" value={audioUrl} onChange={(e) => setAudioUrl(e.target.value)} disabled={urlBusy || busy} />
+        </Field>
+        <label className="flex items-start gap-2 text-xs text-slate-400">
+          <input data-testid="music-audio-authorized-checkbox" type="checkbox" checked={authorized} onChange={(e) => setAuthorized(e.target.checked)} className="mt-0.5" disabled={urlBusy || busy} />
+          Confirmo que tenho autorização para armazenar e executar publicamente este áudio.
+        </label>
+        <Button type="button" data-testid="music-import-audio-url-btn" onClick={importUrl} disabled={!audioUrl.trim() || !authorized || urlBusy || busy}>
+          <Music2 className="w-4 h-4 mr-2" />{urlBusy ? "Importando áudio…" : "Importar e adicionar à playlist"}
+        </Button>
+        <p className="text-[11px] text-slate-500">MP3 até 30 MB • HTTPS • sem redirecionamentos • a faixa entra na nova versão da playlist; a música em reprodução não é interrompida.</p>
       </div>
       {result && (
         <div className="mt-4 text-sm rounded-xl border border-border p-4" data-testid="music-import-result">
