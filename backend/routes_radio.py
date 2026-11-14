@@ -23,7 +23,7 @@ from core import (db, now, now_iso, new_id, local_now, get_current_user, require
 router = APIRouter()
 P = {"_id": 0}
 MAX_RADIO_JINGLE_FILE_BYTES = 30 * 1024 * 1024
-MAX_RADIO_JINGLE_DURATION_SECONDS = 60.0
+MAX_RADIO_JINGLE_DURATION_SECONDS = 300.0
 radio_jingle_upload_lock = asyncio.Lock()
 DEFAULT_RULES = {
     "ads_paused": False,
@@ -594,7 +594,7 @@ async def upload_radio_jingles(
                     audio = MP3(io.BytesIO(data))
                     duration = round(float(audio.info.length), 2)
                     if duration < 1 or duration > MAX_RADIO_JINGLE_DURATION_SECONDS:
-                        raise ValueError("A vinheta deve ter entre 1 e 60 segundos.")
+                        raise ValueError("A vinheta deve ter entre 1 e 300 segundos (5 minutos).")
                 except Exception as exc:
                     results.append({"file": filename, "status": "rejected",
                                     "reason": str(exc) if isinstance(exc, ValueError)
