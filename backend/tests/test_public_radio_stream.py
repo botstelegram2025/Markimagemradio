@@ -17,6 +17,9 @@ TESTED_DEFINITIONS = {
     "normalize_interval_count",
     "radio_ad_interval_settings",
     "should_insert_radio_jingle",
+    "radio_jingle_is_due",
+    "due_radio_jingles",
+    "increment_radio_jingle_counters",
     "should_play_ad_after_jingle",
     "music_fade_filter",
     "music_playback_duration",
@@ -55,6 +58,9 @@ iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
 should_insert_radio_jingle = test_namespace["should_insert_radio_jingle"]
+radio_jingle_is_due = test_namespace["radio_jingle_is_due"]
+due_radio_jingles = test_namespace["due_radio_jingles"]
+increment_radio_jingle_counters = test_namespace["increment_radio_jingle_counters"]
 should_play_ad_after_jingle = test_namespace["should_play_ad_after_jingle"]
 normalize_radio_jingle_interval = test_namespace["normalize_radio_jingle_interval"]
 radio_ad_interval_settings = test_namespace["radio_ad_interval_settings"]
@@ -173,6 +179,24 @@ class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
         self.assertFalse(should_insert_radio_jingle(3, 3, True, False))
         self.assertEqual(normalize_radio_jingle_interval(0), 1)
         self.assertEqual(normalize_radio_jingle_interval(99), 50)
+
+    def test_each_jingle_has_an_independent_song_interval(self):
+        state = {"jingle_song_counters": {"short": 3, "long": 3}}
+        jingles = [
+            {"id": "short", "interval_songs": 3},
+            {"id": "long", "interval_songs": 8},
+        ]
+        self.assertTrue(radio_jingle_is_due(3, jingles[0]))
+        self.assertFalse(radio_jingle_is_due(3, jingles[1]))
+        self.assertEqual([row["id"] for row in due_radio_jingles(state, jingles)], ["short"])
+
+    def test_song_counter_advances_each_active_jingle_and_resets_only_selected_jingle(self):
+        state = {"jingle_song_counters": {"a": 2, "b": 6, "removed": 9}}
+        jingles = [{"id": "a"}, {"id": "b"}]
+        counters = increment_radio_jingle_counters(state, jingles)
+        self.assertEqual(counters, {"a": 3, "b": 7})
+        counters["a"] = 0
+        self.assertEqual(counters["b"], 7)
 
     def test_global_music_retirement_limit_scales_with_active_clients(self):
         self.assertEqual(music_retirement_threshold(1), 40)
