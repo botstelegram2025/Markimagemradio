@@ -218,11 +218,11 @@ async def next_background_music(state):
 DEFAULT_RADIO_JINGLE_INTERVAL_SONGS = 3
 
 
-def normalize_radio_jingle_interval(value):
+def normalize_radio_jingle_interval(value, default=DEFAULT_RADIO_JINGLE_INTERVAL_SONGS):
     try:
         interval = int(value)
     except (TypeError, ValueError):
-        interval = DEFAULT_RADIO_JINGLE_INTERVAL_SONGS
+        interval = int(default)
     return max(1, min(50, interval))
 
 
