@@ -270,6 +270,7 @@ function JingleLibrary() {
   const [clients, setClients] = useState([]);
   const [selectedBusinessId, setSelectedBusinessId] = useState("");
   const [settings, setSettings] = useState({ enabled: false, interval_songs: 3 });
+  const [intervalDrafts, setIntervalDrafts] = useState({});
   const [settingsLoading, setSettingsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -364,6 +365,18 @@ function JingleLibrary() {
     }
   };
 
+  const setInterval = async (jingle) => {
+    const interval = Math.max(1, Math.min(50, Number(intervalDrafts[jingle.id] ?? jingle.interval_songs) || 1));
+    try {
+      await api.patch("/admin/radio/jingles/" + jingle.id, { interval_songs: interval });
+      setIntervalDrafts((current) => ({ ...current, [jingle.id]: interval }));
+      await load();
+      toast.success("Intervalo individual da vinheta salvo.");
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  };
+
   const setBusiness = async (jingle, businessId) => {
     if (!businessId) return;
     try {
@@ -391,18 +404,9 @@ function JingleLibrary() {
               {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
             </NativeSelect>
           </Field>
-          <Field label="Inserir vinheta a cada">
-            <NativeSelect
-              testid="radio-jingles-interval-select"
-              value={String(settings.interval_songs)}
-              disabled={!selectedBusinessId || settingsLoading}
-              onChange={(value) => saveSettings({ interval_songs: Number(value) })}
-            >
-              {[1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20].map((count) => (
-                <option key={count} value={count}>{count} {count === 1 ? "música" : "músicas"}</option>
-              ))}
-            </NativeSelect>
-          </Field>
+          <div className="text-sm text-slate-400 flex items-center">
+            O intervalo agora é configurado individualmente em cada vinheta, na biblioteca abaixo.
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-3 mt-4">
@@ -420,7 +424,7 @@ function JingleLibrary() {
           <span className="text-xs text-slate-400">
             {selectedClient
               ? settings.enabled
-                ? `Na rádio ${selectedClient.name}, a vinheta será a próxima peça após cada ${settings.interval_songs} ${settings.interval_songs === 1 ? "música" : "músicas"}, substituindo o anúncio daquele intervalo.`
+                ? `Na rádio ${selectedClient.name}, cada vinheta ativa seguirá seu próprio intervalo de músicas.`
                 : "As vinhetas deste cliente estão desativadas. Os anúncios elegíveis continuam seguindo a programação normal."
               : "Selecione um cliente para configurar sua programação de vinhetas."}
           </span>
@@ -441,7 +445,7 @@ function JingleLibrary() {
               <Upload className="w-4 h-4 mr-2" />{busy ? "Enviando vinhetas…" : "Adicionar vinhetas MP3 ao cliente"}
             </span>
           </label>
-          <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • duração de 1 a 60 segundos. Cada arquivo pertence a um único cliente.</p>
+          <p className="text-xs text-slate-500 mt-2">Somente MP3 • até 30 MB por arquivo • duração de 1 a 5 minutos. Cada arquivo pertence a um único cliente. O intervalo inicial é de 3 músicas e pode ser ajustado individualmente.</p>
         </div>
       </Panel>
 
@@ -455,7 +459,7 @@ function JingleLibrary() {
 
       <Panel title="Biblioteca de vinhetas cadastradas">
         {!data ? <Loading /> : data.jingles.length === 0 ? <Empty>Nenhuma vinheta cadastrada.</Empty> : (
-          <Table cols={["Vinheta", "Cliente", "Duração", "Execuções", "Prévia", "Status", "Ações"]} testid="radio-jingles-table">
+          <Table cols={["Vinheta", "Cliente", "Intervalo", "Duração", "Execuções", "Prévia", "Status", "Ações"]} testid="radio-jingles-table">
             {data.jingles.map((jingle) => (
               <tr key={jingle.id} data-testid={"radio-jingle-" + jingle.id}>
                 <Td>
@@ -475,6 +479,22 @@ function JingleLibrary() {
                     {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
                   </NativeSelect>
                   {jingle.business_name && <p className="text-[10px] text-slate-500 mt-1">{jingle.business_name}</p>}
+                </Td>
+                <Td>
+                  <div className="flex items-center gap-2 min-w-36">
+                    <Input
+                      type="number"
+                      min="1"
+                      max="50"
+                      className="h-8 w-20"
+                      aria-label={"Intervalo de músicas da vinheta " + jingle.title}
+                      data-testid={"radio-jingle-interval-" + jingle.id}
+                      value={intervalDrafts[jingle.id] ?? jingle.interval_songs ?? 3}
+                      onChange={(event) => setIntervalDrafts((current) => ({ ...current, [jingle.id]: event.target.value }))}
+                    />
+                    <span className="text-xs text-slate-500">músicas</span>
+                    <Button type="button" size="sm" variant="secondary" onClick={() => setInterval(jingle)}>Salvar</Button>
+                  </div>
                 </Td>
                 <Td className="font-mono text-xs">{fmtDur(jingle.duration)}</Td>
                 <Td>{jingle.play_count || 0}</Td>
