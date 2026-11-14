@@ -239,6 +239,18 @@ async def get_radio_jingle_settings(business_id):
     }
 
 
+async def get_active_radio_jingles(business_id):
+    settings = await get_radio_jingle_settings(business_id)
+    rows = await db.radio_jingles.find(
+        {"business_id": business_id, "status": "ativa"}, P
+    ).to_list(500)
+    for row in rows:
+        row["interval_songs"] = normalize_radio_jingle_interval(
+            row.get("interval_songs"), settings["interval_songs"]
+        )
+    return rows
+
+
 async def radio_jingles_enabled(business_id):
     settings = await get_radio_jingle_settings(business_id)
     return settings["enabled"]
@@ -289,9 +301,7 @@ async def radio_break_due(business_id, state, rules, dt):
         return False
 
     settings = await get_radio_jingle_settings(business_id)
-    active_jingles = await db.radio_jingles.find(
-        {"business_id": business_id, "status": "ativa"}, P
-    ).to_list(500)
+    active_jingles = await get_active_radio_jingles(business_id)
     if settings["enabled"] and due_radio_jingles(state, active_jingles):
         return True
 
@@ -317,6 +327,9 @@ async def next_radio_jingle(state, business_id):
         return None
 
     state["last_jingle_id"] = selected["id"]
+    counters = dict(state.get("jingle_song_counters") or {})
+    counters[selected["id"]] = 0
+    state["jingle_song_counters"] = counters
     await db.radio_jingles.update_one(
         {"id": selected["id"], "business_id": business_id},
         {"$inc": {"play_count": 1}, "$set": {"last_played_at": now_iso()}},
@@ -1081,9 +1094,7 @@ class PublicRadioBroadcaster:
                 return None
 
             settings = await get_radio_jingle_settings(self.business_id)
-            active_jingles = await db.radio_jingles.find(
-                {"business_id": self.business_id, "status": "ativa"}, P
-            ).to_list(500)
+            active_jingles = await get_active_radio_jingles(self.business_id)
             jingle_due = settings["enabled"] and bool(due_radio_jingles(state, active_jingles))
 
             prepared = {
