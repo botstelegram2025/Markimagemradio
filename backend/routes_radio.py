@@ -313,9 +313,7 @@ async def radio_break_due(business_id, state, rules, dt):
 
 
 async def preview_next_radio_jingle(state, business_id):
-    rows = await db.radio_jingles.find(
-        {"business_id": business_id, "status": "ativa"}, P
-    ).to_list(500)
+    rows = await get_active_radio_jingles(business_id)
     return choose_background_track(
         due_radio_jingles(state, rows), state.get("last_jingle_id")
     )
@@ -376,9 +374,7 @@ async def advance(business_id, allow_recent_fallback=False):
             state["ads_remaining_in_break"] = min(ads_target, len(ads))
 
         jingle_settings = await get_radio_jingle_settings(business_id)
-        active_jingles = await db.radio_jingles.find(
-            {"business_id": business_id, "status": "ativa"}, P
-        ).to_list(500)
+        active_jingles = await get_active_radio_jingles(business_id)
         if jingle_settings["enabled"] and due_radio_jingles(state, active_jingles):
             jingle = await next_radio_jingle(state, business_id)
             if jingle:
@@ -434,9 +430,7 @@ async def advance(business_id, allow_recent_fallback=False):
         )
         if track:
             item = ("music", track)
-            active_jingles = await db.radio_jingles.find(
-                {"business_id": business_id, "status": "ativa"}, P
-            ).to_list(500)
+            active_jingles = await get_active_radio_jingles(business_id)
             increment_radio_jingle_counters(state, active_jingles)
             state["recent_tracks"] = ([track["id"]] + state.get("recent_tracks", []))[:20]
 
