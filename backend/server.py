@@ -48,7 +48,17 @@ async def guard(request: Request, call_next):
     if len(q) > RATE_LIMIT:
         return JSONResponse({"detail": "Muitas requisições. Aguarde um instante."}, status_code=429)
     try:
-        return await call_next(request)
+        response = await call_next(request)
+        # Record missing API routes explicitly. The 404 is a normal FastAPI
+        # response, so it does not reach the exception handler below.
+        if response.status_code == 404 and request.url.path.startswith("/api/"):
+            await log_error(
+                "http_404",
+                f"{request.method} {request.url.path} retornou 404.",
+                details={"method": request.method, "path": request.url.path,
+                         "status_code": 404},
+            )
+        return response
     except Exception as e:
         await log_error("api", f"{request.method} {request.url.path}: {e}")
         return JSONResponse({"detail": "Erro interno. O problema foi registrado."}, status_code=500)

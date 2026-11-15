@@ -118,11 +118,22 @@ class ContinuousMP3Encoder:
         except Exception as exc:
             self.failure = exc
 
+    async def _raise_encoder_failure(self, fallback=None):
+        # Allow the stdout reader to collect FFmpeg's exit code and stderr.
+        if self.reader_task is not None and not self.reader_task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(self.reader_task), timeout=2)
+            except asyncio.TimeoutError:
+                pass
+        if self.failure is None:
+            self.failure = fallback or RuntimeError("O processo FFmpeg encerrou sem informar o motivo.")
+        raise RuntimeError(f"Codificador MP3 contínuo falhou: {self.failure}") from self.failure
+
     async def write_pcm(self, pcm: bytes):
         if self.process is None or self.closed:
             raise RuntimeError("Codificador MP3 contínuo não está ativo.")
         if self.failure:
-            raise RuntimeError("Codificador MP3 contínuo falhou.") from self.failure
+            await self._raise_encoder_failure()
         stream = self.process.stdin
         loop = asyncio.get_running_loop()
         next_deadline = loop.time()
@@ -130,12 +141,15 @@ class ContinuousMP3Encoder:
             frame = pcm[offset:offset + PCM_FRAME_BYTES]
             if not frame:
                 continue
-            stream.write(frame)
-            await stream.drain()
+            try:
+                stream.write(frame)
+                await stream.drain()
+            except (BrokenPipeError, ConnectionResetError, OSError) as exc:
+                await self._raise_encoder_failure(exc)
             next_deadline += len(frame) / PCM_BYTES_PER_SECOND
             await asyncio.sleep(max(0.0, next_deadline - loop.time()))
             if self.failure:
-                raise RuntimeError("Codificador MP3 contínuo falhou.") from self.failure
+                await self._raise_encoder_failure()
 
     async def close(self):
         if self.closed:
