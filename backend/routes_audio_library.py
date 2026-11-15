@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from openai import AsyncOpenAI
 
-from core import db, get_settings, read_file, store_file, now_iso, new_id, audit, require_roles, STAFF
+from core import db, get_settings, read_file, store_file, delete_file_if_unreferenced, now_iso, new_id, audit, require_roles, STAFF
 
 router = APIRouter()
 staff = require_roles(*STAFF)
@@ -151,7 +151,7 @@ async def import_existing_ad_audio(business_id: str = "", limit: int = 30, user=
                     created_for_ad += 1
                     result["segments_created"] += 1
                 except Exception:
-                    await db.delete_file_if_unreferenced(stored["id"], allowed_kinds=("audio_library",))
+                    await delete_file_if_unreferenced(stored["id"], allowed_kinds=("audio_library",))
                     result["duplicates_skipped"] += 1
             await db.audio_library_jobs.insert_one({
                 "id": job_id, "ad_id": ad["id"], "business_id": ad["business_id"],
