@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
-import { AudioLines, Play, Check, X, RefreshCw } from "lucide-react";
+import { AudioLines, Check, X, RefreshCw } from "lucide-react";
 import { api, errMsg, fileUrl } from "@/lib/api";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { PageHeader, Panel, Table, Td, Loading, Empty, NativeSelect } from "@/components/common";
 
 const CATEGORIES = [
@@ -13,7 +12,10 @@ const CATEGORIES = [
 
 export default function AudioLibrary() {
   const [items, setItems] = useState([]);
+  const [clients, setClients] = useState([]);
   const [businessId, setBusinessId] = useState("");
+  const [provider, setProvider] = useState("local");
+  const [progress, setProgress] = useState({ completed: 0, failed: 0, processing: 0 });
   const [status, setStatus] = useState("pendente");
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -30,17 +32,46 @@ export default function AudioLibrary() {
     }
   }, [businessId, status]);
 
+  const loadProgress = useCallback(async () => {
+    try {
+      const { data } = await api.get("/admin/audio-library/progress", { params: { business_id: businessId } });
+      setProgress(data);
+    } catch (e) {
+      toast.error(errMsg(e));
+    }
+  }, [businessId]);
+
+  useEffect(() => {
+    api.get("/admin/audio-library/clients").then((r) => setClients(r.data || []))
+      .catch((e) => toast.error(errMsg(e)));
+  }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { loadProgress(); }, [loadProgress]);
 
   const importAds = async () => {
     setBusy(true);
+    let checked = 0, created = 0, duplicates = 0, failures = [];
     try {
-      const { data } = await api.post("/admin/audio-library/import-existing-ads", null, {
-        params: { business_id: businessId, limit: 30 },
-      });
-      toast.success(`Anúncios analisados: ${data.ads_checked}. Trechos novos: ${data.segments_created}. Duplicados ignorados: ${data.duplicates_skipped}.`);
-      if (data.failed?.length) toast.warning(`${data.failed.length} anúncio(s) não puderam ser processados. Consulte os registros e tente novamente.`);
-      await load();
+      // Each request processes exactly one MP3; the next begins only after it finishes.
+      for (let i = 0; i < 30; i += 1) {
+        const { data } = await api.post("/admin/audio-library/import-existing-ads", null, {
+          params: { business_id: businessId, limit: 1, provider },
+        });
+        checked += data.ads_checked || 0;
+        created += data.segments_created || 0;
+        duplicates += data.duplicates_skipped || 0;
+        if (data.failed?.length) {
+          failures = data.failed;
+          break;
+        }
+        if (!data.ads_checked || data.remaining === 0) break;
+      }
+      if (failures.length) {
+        toast.error(failures[0].reason || "Falha ao processar o anúncio. O progresso anterior foi preservado.");
+      } else {
+        toast.success(`Anúncios processados: ${checked}. Trechos novos: ${created}. Duplicados ignorados: ${duplicates}.`);
+      }
+      await Promise.all([load(), loadProgress()]);
     } catch (e) {
       toast.error(errMsg(e));
     } finally {
@@ -62,17 +93,33 @@ export default function AudioLibrary() {
     <div className="space-y-6" data-testid="audio-library-page">
       <PageHeader title="Banco de gravações" subtitle="Extraia e organize trechos dos anúncios MP3 já cadastrados, sem alterar os anúncios originais." />
       <Panel title="Importar anúncios existentes">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-64 flex-1">
-            <label className="text-sm text-slate-400 block mb-1">ID do cliente (opcional — vazio importa todos)</label>
-            <Input value={businessId} onChange={(e) => setBusinessId(e.target.value)} placeholder="ID do cliente" />
+        <div className="grid gap-3 md:grid-cols-3">
+          <div>
+            <label className="text-sm text-slate-400 block mb-1">Cliente</label>
+            <NativeSelect value={businessId} onChange={setBusinessId}>
+              <option value="">Todos os clientes</option>
+              {clients.map((client) => <option key={client.id} value={client.id}>{client.name}</option>)}
+            </NativeSelect>
           </div>
-          <Button onClick={importAds} disabled={busy}>
-            {busy ? <RefreshCw className="w-4 h-4 mr-2 animate-spin" /> : <AudioLines className="w-4 h-4 mr-2" />}
-            {busy ? "Analisando MP3..." : "Analisar anúncios MP3"}
-          </Button>
+          <div>
+            <label className="text-sm text-slate-400 block mb-1">Inteligência de transcrição</label>
+            <NativeSelect value={provider} onChange={setProvider}>
+              <option value="local">Gratuita no servidor (Whisper local)</option>
+              <option value="openai">OpenAI API (consome créditos)</option>
+            </NativeSelect>
+          </div>
+          <div className="flex items-end">
+            <Button className="w-full" onClick={importAds} disabled={busy}>
+              {busy ? <RefreshCw className="w-4 h-4 mr-2 animate-spin" /> : <AudioLines className="w-4 h-4 mr-2" />}
+              {busy ? "Processando um anúncio por vez..." : "Continuar análise"}
+            </Button>
+          </div>
         </div>
-        <p className="text-xs text-slate-500 mt-3">Analisa até 30 anúncios por execução. Usa a chave OpenAI configurada e o FFmpeg instalado no servidor. Os trechos ficam pendentes de revisão; os anúncios originais não são modificados.</p>
+        <div className="rounded-lg bg-secondary/50 p-3 mt-4 text-sm text-slate-400">
+          <p>O sistema processa um MP3 por vez e salva cada anúncio concluído. Se parar ou ocorrer uma falha, clique em “Continuar análise” depois: os anúncios concluídos não serão repetidos.</p>
+          <p className="mt-2">Progresso: {progress.completed} concluídos • {progress.failed} com erro • {progress.processing} em processamento.</p>
+          {provider === "local" && <p className="mt-2">Whisper local é gratuito e não usa créditos da OpenAI. Requer a instalação inicial do pacote faster-whisper e do modelo no servidor.</p>}
+        </div>
       </Panel>
       <Panel title="Gravações identificadas">
         <div className="flex flex-wrap gap-3 mb-4">
