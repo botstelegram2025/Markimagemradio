@@ -16,7 +16,7 @@ from core import db, get_settings, read_file, store_file, delete_file_if_unrefer
 router = APIRouter()
 staff = require_roles(*STAFF)
 P = {"_id": 0}
-PRICE_RE = re.compile(r"(?:r\\$\\s*)?\\b\\d{1,3}(?:[. ]\\d{3})*(?:,\\d{2})?\\b|\\b\\d+,\\d{2}\\b", re.I)
+PRICE_RE = re.compile(r"(?:r\$\s*)?\b\d{1,3}(?:[. ]\d{3})*(?:,\d{2})?\b|\b\d+,\d{2}\b", re.I)
 
 
 def normalize_component(text: str) -> str:
