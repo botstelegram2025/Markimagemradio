@@ -79,7 +79,18 @@ export default function AudioLibrary() {
     }
   };
 
-  const rebuildClips = async () => {\n    setBusy(true);\n    try {\n      const response = await api.post("/admin/audio-library/rebuild-clips", null, { params: { business_id: businessId, status, limit: 20 } });\n      const data = response.data;\n      if (data.failed?.length) toast.error("Recriados: " + data.rebuilt + ". Falhas: " + data.failed.length + ". " + data.failed[0].reason);\n      else toast.success("Cortes recriados: " + data.rebuilt + ". Originais e cortes anteriores preservados.");\n      await load();\n    } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); }\n  };\n\n  const review = async (item, nextStatus, category = item.category) => {
+  const rebuildClips = async () => {
+    setBusy(true);
+    try {
+      const response = await api.post("/admin/audio-library/rebuild-clips", null, { params: { business_id: businessId, status, limit: 20 } });
+      const data = response.data;
+      if (data.failed?.length) toast.error("Recriados: " + data.rebuilt + ". Falhas: " + data.failed.length + ". " + data.failed[0].reason);
+      else toast.success("Cortes recriados: " + data.rebuilt + ". Originais e cortes anteriores preservados.");
+      await load();
+    } catch (e) { toast.error(errMsg(e)); } finally { setBusy(false); }
+  };
+
+  const review = async (item, nextStatus, category = item.category) => {
     try {
       await api.patch(`/admin/audio-library/${item.id}`, { status: nextStatus, category });
       toast.success(nextStatus === "aprovado" ? "Gravação aprovada." : nextStatus === "descartado" ? "Gravação descartada." : "Categoria atualizada.");
@@ -128,7 +139,8 @@ export default function AudioLibrary() {
             <option value="aprovado">Aprovadas</option>
             <option value="descartado">Descartadas</option>
           </NativeSelect>
-          <Button variant="secondary" onClick={load} disabled={loading}><RefreshCw className="w-4 h-4 mr-2" />Atualizar</Button>\n          <Button variant="outline" onClick={rebuildClips} disabled={busy}>Recriar cortes com margens (até 20)</Button>
+          <Button variant="secondary" onClick={load} disabled={loading}><RefreshCw className="w-4 h-4 mr-2" />Atualizar</Button>
+          <Button variant="outline" onClick={rebuildClips} disabled={busy}>Recriar cortes com margens (até 20)</Button>
         </div>
         {loading ? <Loading /> : items.length === 0 ? <Empty>Nenhum trecho nesta situação. Execute a análise dos anúncios para começar.</Empty> : (
           <Table cols={["Trecho / transcrição", "Cliente / origem", "Categoria", "Áudio novo / anterior", "Revisão"]}>
