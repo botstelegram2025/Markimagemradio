@@ -75,6 +75,13 @@ function TtsControls({ p, setP, voices }) {
       <Field label={`Velocidade da fala: ${p.speed.toFixed(2)}x`}><Slider data-testid="tts-speed-slider" value={[p.speed * 100]} min={70} max={130} step={5} onValueChange={(v) => setP({ ...p, speed: v[0] / 100 })} /></Field>
       <Field label={`Pausa entre frases: ${p.pause.toFixed(1)}s`}><Slider data-testid="tts-pause-slider" value={[p.pause * 10]} min={0} max={20} step={1} onValueChange={(v) => setP({ ...p, pause: v[0] / 10 })} /></Field>
       {sel?.provider === "elevenlabs" && <>
+        <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs text-slate-300 space-y-2" data-testid="tts-emotion-tags-help">
+          <p className="font-semibold text-primary">Direção emocional da locução (ElevenLabs)</p>
+          <p>Inclua estas marcações no próprio texto do anúncio. Elas orientam a interpretação e não serão pronunciadas. Ao detectar uma marcação, a geração usa o modelo Eleven v4, compatível com Audio Tags.</p>
+          <p><strong>[ABERTURA FORTE]</strong> • <strong>[ANIMADO]</strong> • <strong>[TOM FORTE]</strong> • <strong>[VIBRANTE]</strong></p>
+          <p><strong>[ALEGRE]</strong> • <strong>[SURPRESA]</strong> • <strong>[PAUSA CURTA]</strong> • <strong>[FECHAMENTO MARCANTE]</strong></p>
+          <p className="text-slate-400">Exemplo: [ABERTURA FORTE] Atenção, clientes! [ANIMADO] Hoje tem oferta imperdível! [PAUSA CURTA] Aproveite agora! [FECHAMENTO MARCANTE]</p>
+        </div>
         <Field label={`Entonação / expressividade: ${p.style.toFixed(2)}`}><Slider value={[p.style * 100]} max={100} step={5} onValueChange={(v) => setP({ ...p, style: v[0] / 100 })} /></Field>
         <Field label={`Estabilidade: ${p.stability.toFixed(2)}`}><Slider value={[p.stability * 100]} max={100} step={5} onValueChange={(v) => setP({ ...p, stability: v[0] / 100 })} /></Field>
       </>}

@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 from core import (db, now_iso, new_id, today_str, require_roles, get_current_user, client_business, STAFF,
                   AD_STATUSES, AD_PLAYABLE, store_file, read_file, audit, notify, get_settings, log_error,
                   delete_file_if_unreferenced, ROLE_CLIENT)
-from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_duration, normalize_text
+from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_duration, normalize_text, translate_emotion_tags
 from video_audio import extract_mp3_from_video, FFmpegUnavailableError, MAX_VIDEO_BYTES
 
 router = APIRouter()
@@ -531,8 +531,9 @@ class PreviewIn(BaseModel):
 
 @router.post("/admin/tts/normalize")
 async def normalize_preview(body: PreviewIn, user=Depends(staff)):
-    t = normalize_text(body.text, body.pronunciations)
-    return {"text": t, "estimated_duration": estimate_duration(t)}
+    translated, has_emotion_tags = translate_emotion_tags(body.text)
+    t = normalize_text(translated, body.pronunciations)
+    return {"text": t, "estimated_duration": estimate_duration(t), "emotion_tags_detected": has_emotion_tags}
 
 
 @router.post("/admin/ai/copy")
