@@ -15,6 +15,7 @@ import Music from "@/pages/admin/Music";
 import Programming from "@/pages/admin/Programming";
 import Breaks from "@/pages/admin/Breaks";
 import Ads from "@/pages/admin/Ads";
+import AudioLibrary from "@/pages/admin/AudioLibrary";
 import Voice from "@/pages/admin/Voice";
 import Requests from "@/pages/admin/Requests";
 import Reports from "@/pages/admin/Reports";
@@ -50,6 +51,7 @@ export default function App() {
             <Route path="programacao" element={<Programming />} />
             <Route path="intervalos" element={<Breaks />} />
             <Route path="anuncios" element={<Ads />} />
+            <Route path="banco-gravacoes" element={<AudioLibrary />} />
             <Route path="voz" element={<Voice />} />
             <Route path="solicitacoes" element={<Requests />} />
             <Route path="relatorios" element={<Reports />} />
