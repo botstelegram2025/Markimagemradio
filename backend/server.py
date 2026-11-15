@@ -16,12 +16,13 @@ import routes_admin
 import routes_billing
 import routes_music
 import routes_ads
+import routes_audio_library
 import routes_radio
 
 app = FastAPI(title="MarkImagem Rádio Web API")
 
 for r in (routes_auth.router, routes_admin.router, routes_billing.router, routes_music.router,
-          routes_ads.router, routes_radio.router):
+          routes_ads.router, routes_audio_library.router, routes_radio.router):
     app.include_router(r, prefix="/api")
 
 app.add_middleware(
@@ -68,6 +69,9 @@ PLANS = [
 
 @app.on_event("startup")
 async def startup():
+    await db.audio_library.create_index("dedup_key", unique=True, sparse=True)
+    await db.audio_library.create_index([("business_id", 1), ("status", 1), ("category", 1)])
+    await db.audio_library_jobs.create_index("ad_id", unique=True)
     await db.users.create_index("email", unique=True)
     await db.users.create_index("id", unique=True)
     await db.businesses.create_index("id", unique=True)
