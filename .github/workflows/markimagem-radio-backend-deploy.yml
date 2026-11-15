@@ -1,0 +1,106 @@
+name: MarkImagem Rádio - Publicação controlada do backend
+
+on:
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      authorize_production:
+        description: "Marque somente quando quiser publicar o backend na VPS."
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: markimagem-radio-backend-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validar backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Verificar sintaxe dos scripts de publicação
+        run: bash -n scripts/deploy-production-backend.sh scripts/install-backend-deploy-executor.sh
+      - name: Verificar sintaxe Python
+        run: python -m compileall -q backend
+      - name: Testar políticas e streaming
+        working-directory: backend
+        run: |
+          python -m unittest discover -s tests -p "test_continuous_audio.py" -v
+          python -m unittest discover -s tests -p "test_public_radio_stream.py" -v
+      - name: Empacotar somente arquivos do backend necessários
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          cp backend/server.py release/
+          cp backend/routes_audio_library.py release/
+          cp backend/continuous_audio.py release/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: markimagem-radio-backend-release
+          path: release/*
+          if-no-files-found: error
+          retention-days: 1
+
+  deploy:
+    name: Publicar backend com backup e rollback
+    needs: validate
+    if: github.event_name == 'workflow_dispatch' && inputs.authorize_production == true && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Baixar pacote validado
+        uses: actions/download-artifact@v4
+        with:
+          name: markimagem-radio-backend-release
+          path: release
+      - name: Conferir secrets
+        shell: bash
+        env:
+          HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          KEY: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+          KNOWN: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          test -n "$HOST" || { echo "Secret MARKIMAGEM_RADIO_HOST ausente"; exit 1; }
+          test -n "$USER" || { echo "Secret MARKIMAGEM_RADIO_USER ausente"; exit 1; }
+          test -n "$KEY" || { echo "Secret MARKIMAGEM_RADIO_SSH_PRIVATE_KEY ausente"; exit 1; }
+          test -n "$KNOWN" || { echo "Secret MARKIMAGEM_RADIO_KNOWN_HOSTS ausente"; exit 1; }
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+      - name: Fixar identidade SSH do servidor
+        env:
+          KNOWN: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$KNOWN" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+      - name: Enviar pacote
+        env:
+          HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${PORT:-22}"
+          REMOTE="/tmp/markimagemradio-backend-deploy-$GITHUB_SHA"
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$USER@$HOST" "install -d -m 700 '$REMOTE'"
+          scp -P "$PORT" release/server.py release/routes_audio_library.py release/continuous_audio.py "$USER@$HOST:$REMOTE/"
+      - name: Publicar somente o backend
+        env:
+          HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${PORT:-22}"
+          ssh -o BatchMode=yes -p "$PORT" "$USER@$HOST" "sudo -n /usr/local/sbin/markimagemradio-backend-deploy '/tmp/markimagemradio-backend-deploy-$GITHUB_SHA' '$GITHUB_SHA'"
