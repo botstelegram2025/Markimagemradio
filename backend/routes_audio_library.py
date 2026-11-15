@@ -16,6 +16,9 @@ from core import db, read_file, store_file, delete_file_if_unreferenced, now_iso
 router = APIRouter()
 staff = require_roles(*STAFF)
 P = {"_id": 0}
+CLIP_PADDING_VERSION = "padded-0.6-0.8-v1"
+CLIP_START_PADDING = 0.6
+CLIP_END_PADDING = 0.8
 PRICE_RE = re.compile(r"(?:r\$\s*)?\b\d{1,3}(?:[. ]\d{3})*(?:,\d{2})?\b|\b\d+,\d{2}\b", re.I)
 _local_model = None
 _local_model_name = None
@@ -44,6 +47,25 @@ def classify_segment(text: str) -> str:
     return "produto"
 
 
+def _audio_duration(source_path: str) -> float:
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", source_path],
+        capture_output=True, text=True, timeout=20,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError("Não foi possível identificar a duração do MP3 original.")
+    return max(0.0, float(proc.stdout.strip()))
+
+
+def _padded_bounds(start: float, end: float, duration: float) -> tuple[float, float]:
+    safe_start = max(0.0, start - CLIP_START_PADDING)
+    safe_end = min(duration, end + CLIP_END_PADDING)
+    if safe_end <= safe_start or safe_end - safe_start < 0.12:
+        raise ValueError("Trecho de áudio inválido após aplicar as margens.")
+    return safe_start, safe_end
+
+
 def _cut_mp3(source: bytes, start: float, end: float) -> bytes:
     if end <= start or end - start < 0.12:
         raise ValueError("Trecho de áudio muito curto.")
@@ -52,8 +74,9 @@ def _cut_mp3(source: bytes, start: float, end: float) -> bytes:
         with open(src, "wb") as f:
             f.write(source)
         proc = subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-ss", f"{max(0, start):.3f}",
-             "-to", f"{end:.3f}", "-i", src, "-vn", "-codec:a", "libmp3lame", "-q:a", "3", "-y", dst],
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-i", src,
+             "-ss", f"{max(0, start):.3f}", "-t", f"{end - max(0, start):.3f}",
+             "-vn", "-codec:a", "libmp3lame", "-q:a", "3", "-y", dst],
             capture_output=True, timeout=45,
         )
         if proc.returncode != 0 or not os.path.isfile(dst):
@@ -186,6 +209,10 @@ async def import_existing_ad_audio(
                 if not file_doc:
                     raise ValueError("Arquivo MP3 não encontrado no armazenamento.")
                 audio_data, _ = await read_file(file_doc)
+                with tempfile.NamedTemporaryFile(suffix=".mp3") as source_tmp:
+                    source_tmp.write(audio_data)
+                    source_tmp.flush()
+                    source_duration = await asyncio.to_thread(_audio_duration, source_tmp.name)
                 segments = await _transcribe(audio_data, file_doc.get("filename") or "anuncio.mp3", provider)
                 created_for_ad = 0
                 for index, segment in enumerate(segments):
@@ -201,7 +228,8 @@ async def import_existing_ad_audio(
                     if await db.audio_library.find_one({"dedup_key": dedup_key}, {"id": 1}):
                         result["duplicates_skipped"] += 1
                         continue
-                    clip = await asyncio.to_thread(_cut_mp3, audio_data, start, end)
+                    clip_start, clip_end = _padded_bounds(start, end, source_duration)
+                    clip = await asyncio.to_thread(_cut_mp3, audio_data, clip_start, clip_end)
                     stored = await store_file(
                         "audio_library", clip, "audio/mpeg", "mp3",
                         f"{category}-{ad['id']}-{index + 1}.mp3", ad["business_id"], user["id"],
@@ -210,10 +238,12 @@ async def import_existing_ad_audio(
                         "id": new_id(), "dedup_key": dedup_key, "business_id": ad["business_id"],
                         "business_name": ad.get("business_name", ""), "category": category,
                         "title": text[:180], "transcript": text, "normalized_text": normalized,
-                        "file_id": stored["id"], "duration": round(end - start, 2),
+                        "file_id": stored["id"], "duration": round(clip_end - clip_start, 2),
                         "source_ad_id": ad["id"], "source_ad_title": ad.get("title", ""),
-                        "source_file_id": ad["audio_file_id"], "start_seconds": round(start, 3),
-                        "end_seconds": round(end, 3), "status": "pendente",
+                        "source_file_id": ad["audio_file_id"], "start_seconds": round(clip_start, 3),
+                        "end_seconds": round(clip_end, 3), "detected_start_seconds": round(start, 3),
+                        "detected_end_seconds": round(end, 3), "clip_padding_version": CLIP_PADDING_VERSION,
+                        "status": "pendente",
                         "created_at": now_iso(), "created_by": user.get("email"),
                     }
                     try:
@@ -240,6 +270,72 @@ async def import_existing_ad_audio(
                 break
         await audit(user, "audio_library_import", "audio_library", new_id(), result, business_id=business_id or None)
         return result
+
+
+@router.post("/admin/audio-library/rebuild-clips")
+async def rebuild_audio_library_clips(
+    business_id: str = "", status: str = "pendente", limit: int = 20, user=Depends(staff)
+):
+    """Rebuild old clips from untouched source MP3s with safe lead-in and tail padding."""
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        raise HTTPException(503, "FFmpeg/FFprobe não estão instalados no servidor.")
+    if status not in ("pendente", "aprovado", "descartado", "todos"):
+        raise HTTPException(400, "Situação inválida.")
+    limit = max(1, min(int(limit), 100))
+    query = {"clip_padding_version": {"$ne": CLIP_PADDING_VERSION},
+             "source_file_id": {"$nin": [None, ""]}}
+    if business_id:
+        query["business_id"] = business_id
+    if status != "todos":
+        query["status"] = status
+    rows = await db.audio_library.find(query, P).sort("created_at", 1).to_list(limit)
+    result = {"checked": 0, "rebuilt": 0, "failed": []}
+    for item in rows:
+        result["checked"] += 1
+        try:
+            source_doc = await db.files.find_one(
+                {"id": item["source_file_id"], "is_deleted": {"$ne": True}}, P
+            )
+            if not source_doc:
+                raise ValueError("MP3 original não encontrado; gravação antiga foi preservada.")
+            source_data, _ = await read_file(source_doc)
+            with tempfile.NamedTemporaryFile(suffix=".mp3") as source_tmp:
+                source_tmp.write(source_data)
+                source_tmp.flush()
+                duration = await asyncio.to_thread(_audio_duration, source_tmp.name)
+            detected_start = float(item.get("detected_start_seconds", item.get("start_seconds", 0)))
+            detected_end = float(item.get("detected_end_seconds", item.get("end_seconds", 0)))
+            clip_start, clip_end = _padded_bounds(detected_start, detected_end, duration)
+            clip = await asyncio.to_thread(_cut_mp3, source_data, clip_start, clip_end)
+            stored = await store_file(
+                "audio_library", clip, "audio/mpeg", "mp3",
+                f"revised-{item['id']}.mp3", item["business_id"], user["id"],
+            )
+            # Keep the previous clip for A/B comparison and rollback; never delete source or old clip.
+            await db.audio_library.update_one(
+                {"id": item["id"], "clip_padding_version": {"$ne": CLIP_PADDING_VERSION}},
+                {"$set": {
+                    "previous_file_id": item.get("file_id"),
+                    "file_id": stored["id"],
+                    "previous_start_seconds": item.get("start_seconds"),
+                    "previous_end_seconds": item.get("end_seconds"),
+                    "start_seconds": round(clip_start, 3),
+                    "end_seconds": round(clip_end, 3),
+                    "duration": round(clip_end - clip_start, 2),
+                    "detected_start_seconds": round(detected_start, 3),
+                    "detected_end_seconds": round(detected_end, 3),
+                    "clip_padding_version": CLIP_PADDING_VERSION,
+                    "clip_rebuilt_at": now_iso(),
+                    "clip_rebuilt_by": user.get("email"),
+                }},
+            )
+            result["rebuilt"] += 1
+        except Exception as exc:
+            result["failed"].append({"item_id": item.get("id"), "title": item.get("title", ""),
+                                     "reason": str(exc)[:250]})
+    await audit(user, "audio_library_rebuild_clips", "audio_library", new_id(), result,
+                business_id=business_id or None)
+    return result
 
 
 @router.patch("/admin/audio-library/{item_id}")
