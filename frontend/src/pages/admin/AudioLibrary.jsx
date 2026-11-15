@@ -95,7 +95,6 @@ export default function AudioLibrary() {
                 <Td>
                   <NativeSelect value={item.category} onChange={(v) => review(item, "pendente", v)}>
                     {CATEGORIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-                    {item.category === "produto_revisar" && <option value="produto_revisar">Produto (revisar)</option>}
                   </NativeSelect>
                 </Td>
                 <Td><audio controls preload="none" src={fileUrl(item.file_id)} className="w-44 max-w-full" /></Td>
