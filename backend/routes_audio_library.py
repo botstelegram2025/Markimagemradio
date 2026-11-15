@@ -37,7 +37,7 @@ def classify_segment(text: str) -> str:
         return "aviso"
     if any(term in lowered for term in ("obrigado", "obrigada", "volte sempre", "super aliança", "super alianca")):
         return "encerramento"
-    return "produto_revisar"
+    return "produto"
 
 
 def _cut_mp3(source: bytes, start: float, end: float) -> bytes:
@@ -97,7 +97,7 @@ async def import_existing_ad_audio(business_id: str = "", limit: int = 30, user=
     if business_id:
         query["business_id"] = business_id
     ads = await db.ads.find(query, P).sort("created_at", 1).to_list(5000)
-    already = set(await db.audio_library_jobs.distinct("ad_id"))
+    already = set(await db.audio_library_jobs.distinct("ad_id", {"status": "concluido"}))
     pending = [ad for ad in ads if ad.get("id") not in already][:limit]
     client = AsyncOpenAI(api_key=api_key, timeout=120)
     result = {"ads_checked": len(pending), "segments_created": 0, "duplicates_skipped": 0, "failed": []}
@@ -167,7 +167,7 @@ async def import_existing_ad_audio(business_id: str = "", limit: int = 30, user=
                 upsert=True,
             )
 
-    await audit(user, "audio_library_import", "audio_library", job_id, result, business_id=business_id or None)
+    await audit(user, "audio_library_import", "audio_library", new_id(), result, business_id=business_id or None)
     return result
 
 
