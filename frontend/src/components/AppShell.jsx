@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useNavigate, Navigate } from "react-router-dom";
 import {
-  LayoutDashboard, Users, CreditCard, Wallet, Library, ListMusic, Timer, Megaphone, Mic, Inbox, BarChart3,
+  LayoutDashboard, Users, CreditCard, Wallet, Library, ListMusic, Timer, Megaphone, AudioLines, Mic, Inbox, BarChart3,
   ShieldCheck, Settings, ScrollText, Radio, Receipt, History, Store, LifeBuoy, LogOut, Bell, Menu, X,
 } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
@@ -22,6 +22,7 @@ const ADMIN_NAV = [
   ["programacao", "Programação da rádio", "/admin/programacao", ListMusic, "all"],
   ["intervalos", "Intervalos comerciais", "/admin/intervalos", Timer, "all"],
   ["anuncios", "Anúncios", "/admin/anuncios", Megaphone, "all"],
+  ["banco-gravacoes", "Banco de gravações", "/admin/banco-gravacoes", AudioLines, "all"],
   ["voz", "Voz oficial", "/admin/voz", Mic, "all"],
   ["solicitacoes", "Solicitações dos clientes", "/admin/solicitacoes", Inbox, "all"],
   ["relatorios", "Relatórios", "/admin/relatorios", BarChart3, "all"],
