@@ -60,11 +60,9 @@ async def register(body: RegisterIn, response: Response):
                                     "phone": body.phone, "segment": body.segment, "address": "", "city": "",
                                     "state": "", "cnpj": "", "logo_file_id": None, "status": "ativo",
                                     "created_at": now_iso()})
-    session_started = now_iso()
     user = {"id": uid, "email": email, "name": body.name.strip(), "role": "cliente", "business_id": bid,
-            "password_hash": hash_password(body.password), "active": True, "lgpd_consent_at": session_started,
-            "session_started_at": session_started, "last_seen_at": session_started,
-            "session_active": True, "created_at": session_started}
+            "password_hash": hash_password(body.password), "active": True, "lgpd_consent_at": now_iso(),
+            "created_at": now_iso()}
     await db.users.insert_one(dict(user))
     await audit(user, "register", "user", uid, business_id=bid)
     await notify("Novo cliente cadastrado", f"{body.business_name} criou uma conta.", role=STAFF,
@@ -91,34 +89,17 @@ async def login(body: LoginIn, request: Request, response: Response):
     if not user.get("active", True):
         raise HTTPException(403, "Usuário desativado. Fale com o suporte.")
     await db.login_attempts.delete_many({"identifier": ident})
-    session_started = now_iso()
-    await db.users.update_one({"id": user["id"]}, {"$set": {
-        "last_login_at": session_started, "session_started_at": session_started,
-        "last_seen_at": session_started, "session_ended_at": None, "session_active": True,
-    }})
+    await db.users.update_one({"id": user["id"]}, {"$set": {"last_login_at": now_iso()}})
     await audit(user, "login", "user", user["id"], business_id=user.get("business_id"))
     set_auth_cookies(response, user["id"])
     return await with_business(user)
 
 
 @router.post("/auth/logout")
-async def logout(response: Response, user=Depends(get_current_user)):
-    await db.users.update_one({"id": user["id"]}, {"$set": {
-        "session_active": False, "session_ended_at": now_iso(),
-    }})
+async def logout(response: Response):
     response.delete_cookie("access_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
     response.delete_cookie("refresh_token", path="/", secure=COOKIE_SECURE, samesite=COOKIE_SAMESITE)
     return {"ok": True}
-
-
-@router.post("/auth/heartbeat")
-async def heartbeat(user=Depends(get_current_user)):
-    """Refresh client presence without extending the original login session."""
-    stamp = now_iso()
-    await db.users.update_one({"id": user["id"]}, {"$set": {
-        "last_seen_at": stamp, "session_active": True, "session_ended_at": None,
-    }})
-    return {"ok": True, "last_seen_at": stamp}
 
 
 @router.get("/auth/me")
