@@ -4,7 +4,7 @@ import io
 import json
 import os
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, UploadFile, File
 from fastapi.responses import Response
@@ -74,6 +74,20 @@ async def dashboard(user=Depends(staff)):
     return out
 
 
+# ---------------- client presence ----------------
+@router.post("/client/presence/heartbeat")
+async def client_presence_heartbeat(user=Depends(require_roles(ROLE_CLIENT))):
+    """Record client activity; stale heartbeats automatically become offline."""
+    stamp = now_iso()
+    session_started = user.get("session_started_at") or user.get("last_login_at") or stamp
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "session_started_at": session_started,
+        "last_seen_at": stamp,
+        "session_active": True,
+    }})
+    return {"ok": True, "last_seen_at": stamp}
+
+
 # ---------------- clients ----------------
 class ClientIn(BaseModel):
     name: str = Field(min_length=2)
@@ -93,7 +107,27 @@ async def clients(q: str = "", user=Depends(staff)):
                                               sort=[("created_at", -1)])
         b["subscription"] = sub if user["role"] == ROLE_SUPER else ({"status": sub["status"],
                                                                       "plan_name": sub["plan_name"]} if sub else None)
-        owner = await db.users.find_one({"id": b.get("owner_user_id")}, {"_id": 0, "email": 1, "name": 1})
+        owner_fields = {"_id": 0, "email": 1, "name": 1}
+        if user["role"] == ROLE_SUPER:
+            owner_fields.update({"session_started_at": 1, "last_seen_at": 1, "session_ended_at": 1, "session_active": 1})
+        owner = await db.users.find_one({"id": b.get("owner_user_id")}, owner_fields)
+        if owner and user["role"] == ROLE_SUPER:
+            def parse_session_time(value):
+                if not value:
+                    return None
+                try:
+                    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    return None
+            started = parse_session_time(owner.get("session_started_at"))
+            last_seen = parse_session_time(owner.get("last_seen_at"))
+            ended = parse_session_time(owner.get("session_ended_at"))
+            current = now()
+            online = bool(owner.get("session_active") and last_seen and 0 <= (current - last_seen).total_seconds() <= 600)
+            duration_end = current if online else (ended or last_seen)
+            owner["is_online"] = online
+            owner["session_duration_seconds"] = max(0, int((duration_end - started).total_seconds())) if started and duration_end else 0
         b["owner"] = owner
         b["active_ads"] = await db.ads.count_documents({"business_id": b["id"], "status": {"$in": list(AD_PLAYABLE)}})
     return bizs

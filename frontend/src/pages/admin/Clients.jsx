@@ -1,6 +1,6 @@
 import { useEffect, useState, useCallback } from "react";
 import { toast } from "sonner";
-import { Plus, Search } from "lucide-react";
+import { Plus, Search, Circle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
@@ -10,6 +10,16 @@ import { api, errMsg } from "@/lib/api";
 import { brl, fmtDate } from "@/lib/format";
 import { useAuth } from "@/context/AuthContext";
 import { extractApiList, unwrapApiPayload } from "@/lib/apiResponse";
+
+function formatSessionDuration(totalSeconds) {
+  const seconds = Math.max(0, Number(totalSeconds) || 0);
+  const days = Math.floor(seconds / 86400);
+  const hours = Math.floor((seconds % 86400) / 3600);
+  const minutes = Math.floor((seconds % 3600) / 60);
+  if (days) return `${days}d ${hours}h ${minutes}min`;
+  if (hours) return `${hours}h ${minutes}min`;
+  return `${minutes}min`;
+}
 
 function NewClient({ open, onClose, onDone }) {
   const [f, setF] = useState({ name: "", email: "", password: "", business_name: "", phone: "", segment: "" });
@@ -143,8 +153,12 @@ export default function Clients() {
     }), [q]);
   useEffect(() => {
     const t = setTimeout(load, 300);
-    return () => clearTimeout(t);
-  }, [load]);
+    const refresh = user.role === "superadmin" ? setInterval(load, 5 * 60 * 1000) : null;
+    return () => {
+      clearTimeout(t);
+      if (refresh) clearInterval(refresh);
+    };
+  }, [load, user.role]);
   return (
     <div>
       <PageHeader title="Clientes" subtitle="Estabelecimentos cadastrados, assinaturas e anúncios.">
@@ -153,11 +167,27 @@ export default function Clients() {
       <Panel>
         <div className="relative max-w-sm mb-4"><Search className="w-4 h-4 absolute left-3 top-3 text-slate-500" /><Input data-testid="clients-search-input" className="pl-9" placeholder="Buscar estabelecimento" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         {!rows ? <Loading /> : rows.length === 0 ? <Empty>Nenhum cliente encontrado.</Empty> : (
-          <Table cols={["Estabelecimento", "Responsável", "Plano", "Assinatura", "Anúncios ativos", "Conta", "Cadastro"]} testid="clients-table">
+          <Table cols={[
+            "Estabelecimento", "Responsável",
+            ...(user.role === "superadmin" ? ["Conexão", "Tempo logado"] : []),
+            "Plano", "Assinatura", "Anúncios ativos", "Conta", "Cadastro",
+          ]} testid="clients-table">
             {rows.map((b) => (
               <tr key={b.id} className="hover:bg-secondary/40 cursor-pointer" onClick={() => setSel(b.id)} data-testid={`client-row-${b.id}`}>
                 <Td className="font-semibold">{b.name}<span className="block text-xs text-slate-500 font-normal">{b.segment}</span></Td>
-                <Td className="text-slate-400">{b.owner?.email}</Td><Td>{b.subscription?.plan_name || "—"}</Td>
+                <Td className="text-slate-400">{b.owner?.email}</Td>
+                {user.role === "superadmin" && <>
+                  <Td>
+                    <span className={`inline-flex items-center gap-1.5 text-xs font-medium ${b.owner?.is_online ? "text-emerald-400" : "text-slate-500"}`}>
+                      <Circle className={`w-2 h-2 fill-current ${b.owner?.is_online ? "text-emerald-400" : "text-slate-500"}`} />
+                      {b.owner?.is_online ? "Conectado" : "Desconectado"}
+                    </span>
+                  </Td>
+                  <Td className="tabular-nums text-xs">
+                    {b.owner?.session_started_at ? formatSessionDuration(b.owner.session_duration_seconds) : "—"}
+                  </Td>
+                </>}
+                <Td>{b.subscription?.plan_name || "—"}</Td>
                 <Td><StatusBadge status={b.subscription?.status || "inativo"} /></Td><Td>{b.active_ads}</Td>
                 <Td><StatusBadge status={b.status} /></Td><Td>{fmtDate(b.created_at)}</Td>
               </tr>
