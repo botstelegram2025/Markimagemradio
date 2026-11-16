@@ -540,7 +540,7 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
             "Use any appropriate tag vocabulary; do not use a fixed list. "
             "Preserve every original spoken word, number, price, product name, and their order exactly. "
             "Only add bracketed vocal direction tags. Do not rewrite, remove, translate, or add spoken words. "
-            "Return only the full text with tags.\\n\\nTEXT:\\n" + body.text
+            "Return only the full text with tags.\n\nTEXT:\n" + body.text
         )
         chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"audio-tags-{new_id()}",
                        system_message="Add vocal delivery tags without changing any spoken content.").with_model(
@@ -554,8 +554,8 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
         result = "".join(chunks).strip()
         if not result:
             raise ValueError("O serviço não retornou as marcações.")
-        spoken = re.sub(r"\\[[^\\]\\n]{1,120}\\]", "", result)
-        if re.sub(r"\\s+", " ", spoken).strip() != re.sub(r"\\s+", " ", body.text).strip():
+        spoken = re.sub(r"\[[^\]\n]{1,120}\]", "", result)
+        if re.sub(r"\s+", " ", spoken).strip() != re.sub(r"\s+", " ", body.text).strip():
             raise ValueError("A IA alterou o texto falado. Nenhuma alteração foi aplicada.")
         return {"text": result, "tags_added": result != body.text}
     except ValueError as exc:
@@ -563,6 +563,7 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
     except Exception as exc:
         await log_error("tts_auto_tags", str(exc), {"user_id": user.get("id")})
         raise HTTPException(502, "Não foi possível adicionar as tags automaticamente.")
+
 
 class PreviewIn(BaseModel):
     text: str
