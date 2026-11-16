@@ -531,51 +531,61 @@ class AutoTagsIn(BaseModel):
 
 @router.post("/admin/tts/auto-tags")
 async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
-    """Insert free-form vocal performance tags while preserving the spoken script."""
+    """Use the OpenAI API key saved in system settings to add validated Eleven v4 cues."""
+    settings = await get_settings(secrets=True)
+    api_key = (settings.get("openai_api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(503, "Tags automáticas indisponíveis: configure a chave da OpenAI em Configurações.")
+
+    from openai import AsyncOpenAI
+
+    model = "gpt-6-luna"
+    prompt = (
+        "Você é diretor de interpretação vocal para anúncios de supermercado em português brasileiro. "
+        "Insira poucas tags de interpretação ElevenLabs v4, somente nos pontos em que a emoção ou a entrega mudar. "
+        "Use exclusivamente estas tags: [excited], [happy], [surprised], "
+        "[confident, emphatic announcer delivery], [strong, projected announcer voice], "
+        "[energetic, upbeat announcer delivery], [clear, emphatic announcer delivery], "
+        "[urgent, energetic announcer delivery], [warm, friendly delivery], [calm, clear delivery]. "
+        "As tags são instruções para a voz e devem ficar entre colchetes. "
+        "Não escreva instruções em português entre colchetes. "
+        "É obrigatório preservar literalmente todas as palavras faladas, números, preços, marcas, produtos, "
+        "pontuação e ordem do texto original. Não reescreva, corrija, resuma nem acrescente fala. "
+        "Não coloque tags em cada frase: use apenas quando houver mudança real de interpretação. "
+        "Retorne somente o texto integral com as tags inseridas.\n\nTEXTO ORIGINAL:\n" + body.text
+    )
     try:
-        from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, StreamDone
-        llm_key = (os.environ.get("EMERGENT_LLM_KEY") or "").strip()
-        if not llm_key:
-            raise HTTPException(503, "Tags automáticas indisponíveis: chave do serviço de IA não configurada.")
-        prompt = (
-            "You are an audio-performance director for Brazilian Portuguese supermarket radio ads. "
-            "Add only short ElevenLabs v4 delivery tags in square brackets. "
-            "Use ONLY these exact tags: [excited], [cheerful, upbeat delivery], "
-            "[confident, emphatic delivery], [projected, authoritative delivery], "
-            "[energetic, fast-paced delivery], [surprised, delighted delivery], "
-            "[clear, emphatic delivery], [urgent, energetic delivery], "
-            "[calm, clear delivery], [warm, friendly delivery]. "
-            "Tags must be in English; never write Portuguese directions inside brackets. "
-            "Preserve every original spoken word, number, price, product name, punctuation, and their order exactly. "
-            "Only add bracketed vocal direction tags. Do not rewrite, remove, translate, or add spoken words. "
-            "Return only the full text with tags.\n\nTEXT:\n" + body.text
+        client = AsyncOpenAI(api_key=api_key, timeout=45)
+        response = await client.chat.completions.create(
+            model=model,
+            max_completion_tokens=2500,
+            extra_body={"reasoning_effort": "none"},
+            messages=[
+                {"role": "system", "content": "Preserve exatamente o texto falado. Adicione apenas tags vocais permitidas."},
+                {"role": "user", "content": prompt},
+            ],
         )
-        chat = LlmChat(api_key=llm_key, session_id=f"audio-tags-{new_id()}",
-                       system_message="Add only the approved English ElevenLabs v4 delivery tags. Never alter spoken copy.").with_model(
-                           "anthropic", "claude-sonnet-5-5")
-        chunks = []
-        async for ev in chat.stream_message(UserMessage(text=prompt)):
-            if isinstance(ev, TextDelta):
-                chunks.append(ev.content)
-            elif isinstance(ev, StreamDone):
-                break
-        result = "".join(chunks).strip()
+        result = (response.choices[0].message.content or "").strip()
         if not result:
-            raise ValueError("O serviço não retornou as marcações.")
+            raise ValueError("A OpenAI não retornou as marcações.")
+
         spoken = re.sub(r"\[[^\]\n]{1,120}\]", "", result)
-        if re.sub(r"\s+", " ", spoken).strip() != re.sub(r"\s+", " ", body.text).strip():
+        normalize_spaces = lambda value: re.sub(r"\s+", " ", value).strip()
+        if normalize_spaces(spoken) != normalize_spaces(body.text):
             raise ValueError("A IA alterou o texto falado. Nenhuma alteração foi aplicada.")
-        return {"text": result, "tags_added": result != body.text}
+
+        translated, has_tags = translate_emotion_tags(result)
+        await record_usage(None, f"openai:{model}", len(body.text), 0.0, None, user, kind="auto_tags")
+        return {"text": translated, "tags_added": has_tags}
     except ValueError as exc:
         raise HTTPException(422, str(exc))
     except HTTPException:
         raise
     except Exception as exc:
-        await log_error("tts_auto_tags", str(exc), {"user_id": user.get("id")})
+        await log_error("tts_auto_tags_openai", str(exc), {"user_id": user.get("id"), "model": model})
         raise HTTPException(
             502,
-            f"Falha no serviço de tags automáticas ({type(exc).__name__}). "
-            "O detalhe técnico foi registrado no backend.",
+            f"Falha na API da OpenAI ({type(exc).__name__}). Verifique o registro de erros do backend.",
         )
 
 
@@ -593,29 +603,60 @@ async def normalize_preview(body: PreviewIn, user=Depends(staff)):
 
 @router.post("/admin/ai/copy")
 async def ai_copy(body: CopyIn, user=Depends(staff)):
-    from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, StreamDone
+    """Stream supermarket ad copy from OpenAI using the saved platform API key."""
+    settings = await get_settings(secrets=True)
+    api_key = (settings.get("openai_api_key") or "").strip()
+    if not api_key:
+        raise HTTPException(503, "Geração de texto indisponível: configure a chave da OpenAI em Configurações.")
+
+    from openai import AsyncOpenAI
+
     words = int(body.duration_s * 2.5)
-    system = ("Você é redator publicitário de rádio de varejo no Brasil. Escreva textos curtos, claros, em português "
-              "do Brasil, prontos para locução em loja, sem emojis, sem hashtags, sem marcações, sem títulos. "
-              "Preços no formato R$ 00,00. Responda somente com o texto do anúncio.")
-    prompt = (f"Estilo de locução: {body.style}.\nEstabelecimento: {body.business_name or 'a loja'}.\n"
-              f"Produtos/ofertas: {body.products or 'ofertas da semana'}.\nObservações: {body.extra or '-'}.\n"
-              f"Tamanho: cerca de {words} palavras (~{body.duration_s} segundos).")
-    chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"copy-{new_id()}",
-                   system_message=system).with_model("anthropic", "claude-sonnet-5-5")
+    system = (
+        "Você é redator publicitário profissional de rádio para supermercados no Brasil. "
+        "Escreva em português brasileiro, com ritmo oral, frases claras e energia de locutor comercial. "
+        "Use somente informações fornecidas pelo usuário. Nunca invente produtos, marcas, preços, quantidades, "
+        "descontos, datas, condições ou validade. Preserve exatamente números e valores informados. "
+        "Não inclua emojis, hashtags, títulos, cabeçalhos ou instruções de voz entre colchetes. "
+        "Retorne somente o texto pronto para locução."
+    )
+    prompt = (
+        f"Estilo de locução: {body.style}.\n"
+        f"Estabelecimento: {body.business_name or 'a loja'}.\n"
+        f"Produtos/ofertas informados: {body.products or 'ofertas da semana'}.\n"
+        f"Observações: {body.extra or 'Nenhuma'}.\n"
+        f"Extensão aproximada: {words} palavras, para cerca de {body.duration_s} segundos.\n"
+        "Não acrescente informações que não estejam nos dados fornecidos."
+    )
 
     async def gen():
+        client = AsyncOpenAI(api_key=api_key, timeout=60)
+        emitted_chars = 0
         try:
-            async for ev in chat.stream_message(UserMessage(text=prompt)):
-                if isinstance(ev, TextDelta):
-                    yield f"data: {json.dumps({'t': ev.content})}\n\n"
-                elif isinstance(ev, StreamDone):
-                    break
+            stream = await client.chat.completions.create(
+                model="gpt-6-luna",
+                max_completion_tokens=max(300, min(1800, words * 3)),
+                extra_body={"reasoning_effort": "none"},
+                messages=[
+                    {"role": "system", "content": system},
+                    {"role": "user", "content": prompt},
+                ],
+                stream=True,
+                stream_options={"include_usage": True},
+            )
+            async for chunk in stream:
+                if chunk.choices:
+                    delta = chunk.choices[0].delta.content
+                    if delta:
+                        emitted_chars += len(delta)
+                        yield f"data: {json.dumps({'t': delta}, ensure_ascii=False)}\n\n"
+            await record_usage(None, "openai:gpt-6-luna", len(prompt) + emitted_chars,
+                               0.0, None, user, kind="copy")
             yield "data: [DONE]\n\n"
-        except Exception as e:
-            await log_error("ai_copy", str(e))
-            yield f"data: {json.dumps({'error': 'Falha ao gerar texto. Tente novamente.'})}\n\n"
-    await record_usage(None, "anthropic:claude-sonnet-5-5", len(prompt), 0.0, None, user, kind="copy")
+        except Exception as exc:
+            await log_error("ai_copy_openai", str(exc), {"user_id": user.get("id"), "model": "gpt-6-luna"})
+            yield f"data: {json.dumps({'error': 'Falha na API da OpenAI. Verifique a chave e os créditos.'}, ensure_ascii=False)}\n\n"
+
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
