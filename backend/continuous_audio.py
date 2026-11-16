@@ -15,6 +15,12 @@ PCM_BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH_BYTES
 PCM_FRAME_SECONDS = 0.02
 PCM_FRAME_BYTES = int(PCM_BYTES_PER_SECOND * PCM_FRAME_SECONDS)
 MP3_BITRATE = "128k"
+AD_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.0:LRA=11"
+
+
+def advertisement_pcm_filters():
+    """Bring ads to a consistent broadcast loudness with a true-peak ceiling."""
+    return AD_LOUDNESS_FILTER
 
 
 def music_pcm_filters(duration_seconds):
@@ -40,19 +46,24 @@ def ffmpeg_executable():
     return shutil.which("ffmpeg")
 
 
-async def decode_to_pcm(audio_data: bytes, *, music=False, duration_seconds=None) -> bytes:
+async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, duration_seconds=None) -> bytes:
     """Decode one source into canonical 48 kHz, stereo, signed 16-bit PCM."""
     ffmpeg = ffmpeg_executable()
     if not ffmpeg:
         raise RuntimeError("FFmpeg não está instalado; não é possível preparar o áudio PCM.")
 
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0"]
+    filters = []
     if music:
         audio_filter, playback_duration = music_pcm_filters(duration_seconds)
         if audio_filter:
-            command += ["-af", audio_filter]
+            filters.append(audio_filter)
         if playback_duration:
             command += ["-t", f"{playback_duration:.3f}"]
+    elif advertisement:
+        filters.append(advertisement_pcm_filters())
+    if filters:
+        command += ["-af", ",".join(filters)]
     command += [
         "-vn", "-sn", "-dn", "-ac", str(CHANNELS), "-ar", str(SAMPLE_RATE),
         "-acodec", "pcm_s16le", "-f", "s16le", "pipe:1",

@@ -1271,6 +1271,7 @@ class PublicRadioBroadcaster:
             next_pcm = await decode_to_pcm(
                 next_audio,
                 music=next_item.get("type") == "music",
+                advertisement=next_item.get("type") == "ad",
                 duration_seconds=next_item.get("duration"),
             )
             if not next_pcm:
@@ -1305,6 +1306,7 @@ class PublicRadioBroadcaster:
                         pcm_data = await decode_to_pcm(
                             audio_data,
                             music=item.get("type") == "music",
+                            advertisement=item.get("type") == "ad",
                             duration_seconds=item.get("duration"),
                         )
                     if not pcm_data:

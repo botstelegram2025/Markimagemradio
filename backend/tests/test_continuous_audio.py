@@ -7,10 +7,14 @@ from continuous_audio import (
     SAMPLE_RATE,
     SAMPLE_WIDTH_BYTES,
     music_pcm_filters,
+    advertisement_pcm_filters,
 )
 
 
 class ContinuousAudioPolicyTests(unittest.TestCase):
+    def test_advertisements_use_consistent_loudness_and_true_peak_limit(self):
+        self.assertEqual(advertisement_pcm_filters(), "loudnorm=I=-16:TP=-1.0:LRA=11")
+
     def test_music_fade_starts_two_seconds_before_end_and_stops_when_fade_finishes(self):
         audio_filter, playback_duration = music_pcm_filters(210)
         self.assertEqual(audio_filter, "afade=t=out:st=208.000:d=1.000")
