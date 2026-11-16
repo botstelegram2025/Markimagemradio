@@ -49,7 +49,7 @@ function CopyAssistant({ businessName, onText }) {
   };
   return (
     <div className="rounded-xl border border-accent/30 bg-accent/5 p-4 space-y-3" data-testid="ai-copy-assistant">
-      <p className="text-sm font-semibold flex items-center gap-2 text-accent"><Sparkles className="w-4 h-4" />Assistente de texto publicitário (Claude)</p>
+      <p className="text-sm font-semibold flex items-center gap-2 text-accent"><Sparkles className="w-4 h-4" />Assistente de texto publicitário (OpenAI)</p>
       <div className="grid sm:grid-cols-3 gap-3">
         <NativeSelect testid="ai-style-select" value={f.style} onChange={(v) => setF({ ...f, style: v })}>{AD_STYLES.map((s) => <option key={s}>{s}</option>)}</NativeSelect>
         <Input data-testid="ai-products-input" className="sm:col-span-2" placeholder="Produtos e preços: Coxão mole R$ 34,90/kg" value={f.products} onChange={(e) => setF({ ...f, products: e.target.value })} />
