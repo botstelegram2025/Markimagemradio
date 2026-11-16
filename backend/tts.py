@@ -36,15 +36,16 @@ def _date(m):
 
 
 def translate_emotion_tags(text: str):
-    """Preserve free-form bracketed ElevenLabs Audio Tags without a fixed vocabulary."""
+    """Preserve free-form ElevenLabs Audio Tags without a fixed vocabulary."""
     value = text or ""
-    return value, bool(re.search(r"\\[[^\\]\\n]{1,120}\\]", value))
+    return value, bool(re.search(r"\[[^\]\n]{1,120}\]", value))
 
 
 def strip_emotion_tags(text: str):
     """Remove all bracketed directions so unsupported providers never speak them."""
-    clean = re.sub(r"\\[[^\\]\\n]{1,120}\\]", "", text or "")
-    return re.sub(r"\\s{2,}", " ", clean).strip()
+    clean = re.sub(r"\[[^\]\n]{1,120}\]", "", text or "")
+    return re.sub(r"\s{2,}", " ", clean).strip()
+
 
 def normalize_text(text: str, pronunciations: list, speak_prices=True, speak_dates=True) -> str:
     t = text
