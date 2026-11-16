@@ -211,6 +211,16 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>
                   <Textarea data-testid="ad-text-input" rows={6} value={ad.text} onChange={(e) => set("text", e.target.value)} />
                 </Field>
+                {voices.find((v) => v.id === p.voice)?.provider === "elevenlabs" && (
+                  <Button type="button" size="sm" variant="secondary" disabled={!!busy || !ad.text?.trim()} onClick={() => act("tags", async () => {
+                    const { data } = await api.post("/admin/tts/auto-tags", { text: ad.text });
+                    set("text", data.text);
+                    toast.success("Tags adicionadas. Revise o texto antes de gerar o áudio.");
+                  })} data-testid="tts-auto-tags-btn">
+                    {busy === "tags" ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Wand2 className="w-4 h-4 mr-1" />}
+                    Adicionar tags automaticamente
+                  </Button>
+                )}
                 <Button type="button" size="sm" variant="ghost" onClick={previewNorm} data-testid="ad-preview-normalized-btn">Ver como será lido</Button>
                 {norm && <p className="text-xs text-slate-300 bg-secondary rounded-lg p-3" data-testid="ad-normalized-text">{norm.text}</p>}
                 <div className="grid sm:grid-cols-2 gap-4">

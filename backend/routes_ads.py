@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -522,6 +523,46 @@ async def voices(user=Depends(staff)):
     s = await get_settings()
     return {"voices": await voice_options(), "default": s["default_voice"],
             "elevenlabs_configured": bool(s["elevenlabs_api_key"])}
+
+
+class AutoTagsIn(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+
+
+@router.post("/admin/tts/auto-tags")
+async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
+    """Insert free-form vocal performance tags while preserving the spoken script."""
+    try:
+        from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, StreamDone
+        prompt = (
+            "You are an audio-performance director for Brazilian Portuguese supermarket radio ads. "
+            "Insert concise natural-language ElevenLabs v4 audio tags in square brackets where useful. "
+            "Use any appropriate tag vocabulary; do not use a fixed list. "
+            "Preserve every original spoken word, number, price, product name, and their order exactly. "
+            "Only add bracketed vocal direction tags. Do not rewrite, remove, translate, or add spoken words. "
+            "Return only the full text with tags.\n\nTEXT:\n" + body.text
+        )
+        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"audio-tags-{new_id()}",
+                       system_message="Add vocal delivery tags without changing any spoken content.").with_model(
+                           "anthropic", "claude-sonnet-5-5")
+        chunks = []
+        async for ev in chat.stream_message(UserMessage(text=prompt)):
+            if isinstance(ev, TextDelta):
+                chunks.append(ev.content)
+            elif isinstance(ev, StreamDone):
+                break
+        result = "".join(chunks).strip()
+        if not result:
+            raise ValueError("O serviço não retornou as marcações.")
+        spoken = re.sub(r"\[[^\]\n]{1,120}\]", "", result)
+        if re.sub(r"\s+", " ", spoken).strip() != re.sub(r"\s+", " ", body.text).strip():
+            raise ValueError("A IA alterou o texto falado. Nenhuma alteração foi aplicada.")
+        return {"text": result, "tags_added": result != body.text}
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except Exception as exc:
+        await log_error("tts_auto_tags", str(exc), {"user_id": user.get("id")})
+        raise HTTPException(502, "Não foi possível adicionar as tags automaticamente.")
 
 
 class PreviewIn(BaseModel):
