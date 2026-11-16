@@ -11,15 +11,20 @@ from continuous_audio import (
 
 
 class ContinuousAudioPolicyTests(unittest.TestCase):
-    def test_music_fade_starts_four_seconds_before_end_and_trims_after_fade(self):
+    def test_music_fade_starts_two_seconds_before_end_and_stops_when_fade_finishes(self):
         audio_filter, playback_duration = music_pcm_filters(210)
-        self.assertEqual(audio_filter, "afade=t=out:st=206.000:d=1.500")
-        self.assertEqual(playback_duration, 207.5)
+        self.assertEqual(audio_filter, "afade=t=out:st=208.000:d=1.000")
+        self.assertEqual(playback_duration, 209.0)
 
-    def test_short_music_is_not_faded_or_trimmed(self):
+    def test_short_music_uses_the_same_fade_window_without_a_silent_tail(self):
         audio_filter, playback_duration = music_pcm_filters(3.5)
-        self.assertIsNone(audio_filter)
-        self.assertEqual(playback_duration, 3.5)
+        self.assertEqual(audio_filter, "afade=t=out:st=1.500:d=1.000")
+        self.assertEqual(playback_duration, 2.5)
+
+    def test_very_short_music_clamps_fade_to_available_duration(self):
+        audio_filter, playback_duration = music_pcm_filters(0.5)
+        self.assertEqual(audio_filter, "afade=t=out:st=0.000:d=0.500")
+        self.assertEqual(playback_duration, 0.5)
 
     def test_invalid_or_nonpositive_duration_is_rejected(self):
         self.assertEqual(music_pcm_filters("invalid"), (None, None))

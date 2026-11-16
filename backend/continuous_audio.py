@@ -18,17 +18,22 @@ MP3_BITRATE = "128k"
 
 
 def music_pcm_filters(duration_seconds):
-    """Preserve the station fade: T-4s start, 1.5s duration, trim at T-2.5s."""
+    """Fade for one second from T-2s and stop immediately when the fade ends."""
     try:
         duration = float(duration_seconds)
     except (TypeError, ValueError):
         return None, None
     if duration <= 0:
         return None, None
-    if duration <= 4.0:
-        return None, duration
-    playback_duration = duration - 4.0 + 1.5
-    return f"afade=t=out:st={duration - 4.0:.3f}:d=1.500", playback_duration
+    fade_start = max(0.0, duration - 2.0)
+    fade_duration = min(1.0, duration - fade_start)
+    if fade_duration <= 0:
+        return None, None
+    playback_duration = fade_start + fade_duration
+    return (
+        f"afade=t=out:st={fade_start:.3f}:d={fade_duration:.3f}",
+        playback_duration,
+    )
 
 
 def ffmpeg_executable():

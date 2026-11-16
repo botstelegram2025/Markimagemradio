@@ -864,36 +864,43 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
     return voice_data
 
 
-MUSIC_FADE_START_OFFSET_SECONDS = 4.0
-MUSIC_FADE_DURATION_SECONDS = 1.5
+MUSIC_FADE_START_OFFSET_SECONDS = 2.0
+MUSIC_FADE_DURATION_SECONDS = 1.0
 PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS = 8.0
 
 
 def music_fade_filter(duration_seconds):
-    """Fade-out starts with four seconds remaining and ends 2.5 seconds before track end."""
+    """Fade for one second from T-2s, ending one second before the source duration."""
     try:
         duration = float(duration_seconds)
     except (TypeError, ValueError):
         return None
-    if duration <= MUSIC_FADE_START_OFFSET_SECONDS:
+    if duration <= 0:
         return None
     fade_start = max(0.0, duration - MUSIC_FADE_START_OFFSET_SECONDS)
-    return f"afade=t=out:st={fade_start:.3f}:d={MUSIC_FADE_DURATION_SECONDS:.3f}"
+    fade_duration = min(MUSIC_FADE_DURATION_SECONDS, duration - fade_start)
+    if fade_duration <= 0:
+        return None
+    return f"afade=t=out:st={fade_start:.3f}:d={fade_duration:.3f}"
 
 
 def music_playback_duration(duration_seconds):
-    """Cut the track when its 1.5-second fade ends, 2.5 seconds before its original end."""
+    """Stop immediately when the final fade completes; do not send the silent source tail."""
     try:
         duration = float(duration_seconds)
     except (TypeError, ValueError):
         return None
-    if duration <= MUSIC_FADE_START_OFFSET_SECONDS:
-        return duration if duration > 0 else None
-    return duration - MUSIC_FADE_START_OFFSET_SECONDS + MUSIC_FADE_DURATION_SECONDS
+    if duration <= 0:
+        return None
+    fade_start = max(0.0, duration - MUSIC_FADE_START_OFFSET_SECONDS)
+    fade_duration = min(MUSIC_FADE_DURATION_SECONDS, duration - fade_start)
+    if fade_duration <= 0:
+        return None
+    return fade_start + fade_duration
 
 
 def apply_music_fade_out(audio_data: bytes, duration_seconds) -> bytes:
-    """Fade music from T-4s to T-2.5s and trim its silent tail; keep original on FFmpeg failure."""
+    """Apply a one-second fade from T-2s and trim the remaining source tail."""
     audio_filter = music_fade_filter(duration_seconds)
     playback_duration = music_playback_duration(duration_seconds)
     ffmpeg = shutil.which("ffmpeg")

@@ -44,8 +44,8 @@ test_namespace = {
     "PUBLIC_STREAM_QUEUE_CHUNKS": 64,
     "PUBLIC_RADIO_BROADCASTERS": {},
     "DEFAULT_RADIO_JINGLE_INTERVAL_SONGS": 3,
-    "MUSIC_FADE_START_OFFSET_SECONDS": 4.0,
-    "MUSIC_FADE_DURATION_SECONDS": 1.5,
+    "MUSIC_FADE_START_OFFSET_SECONDS": 2.0,
+    "MUSIC_FADE_DURATION_SECONDS": 1.0,
     "MUSIC_PLAYS_PER_ACTIVE_CLIENT": 40,
     "PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS": 8.0,
     "take_next_eligible_track": take_next_eligible_track,
@@ -206,15 +206,18 @@ class SharedTimelineAndJinglePolicyTests(unittest.TestCase):
         self.assertEqual(music_retirement_threshold(0), 0)
         self.assertEqual(music_retirement_threshold(None), 0)
 
-    def test_music_fade_starts_four_seconds_before_end_and_last_one_point_five_seconds(self):
+    def test_music_fade_starts_two_seconds_before_end_and_stops_at_fade_completion(self):
         self.assertEqual(
             music_fade_filter(200),
-            "afade=t=out:st=196.000:d=1.500",
+            "afade=t=out:st=198.000:d=1.000",
         )
-        self.assertEqual(music_playback_duration(200), 197.5)
-        self.assertEqual(music_playback_duration(3), 3)
-        self.assertIsNone(music_fade_filter(4))
+        self.assertEqual(music_playback_duration(200), 199.0)
+        self.assertEqual(music_fade_filter(3), "afade=t=out:st=1.000:d=1.000")
+        self.assertEqual(music_playback_duration(3), 2.0)
+        self.assertEqual(music_fade_filter(0.5), "afade=t=out:st=0.000:d=0.500")
+        self.assertEqual(music_playback_duration(0.5), 0.5)
         self.assertIsNone(music_fade_filter(None))
+        self.assertIsNone(music_playback_duration(0))
 
     def test_jingle_query_is_scoped_to_the_station_business(self):
         preview = next(

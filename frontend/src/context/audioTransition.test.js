@@ -16,15 +16,17 @@ import {
 } from "./audioTransition";
 
 describe("limite e fade-out da música", () => {
-  test("encerra músicas acima de quatro minutos exatamente aos 240 segundos", () => {
+  test("encerra músicas acima de quatro minutos após o fade, aos 239 segundos", () => {
     expect(MUSIC_CUTOFF_SECONDS).toBe(240);
-    expect(getMusicPlaybackEndSeconds(300)).toBe(240);
-    expect(getMusicPlaybackEndSeconds(241.2)).toBe(240);
+    expect(getMusicPlaybackEndSeconds(300)).toBe(239);
+    expect(getMusicPlaybackEndSeconds(241.2)).toBe(239);
   });
 
-  test("preserva músicas com duração igual ou inferior a quatro minutos", () => {
-    expect(getMusicPlaybackEndSeconds(210)).toBe(210);
-    expect(getMusicPlaybackEndSeconds(240)).toBe(240);
+  test("encerra músicas curtas imediatamente após o fade e preserva o limite de quatro minutos", () => {
+    expect(getMusicPlaybackEndSeconds(210)).toBe(209);
+    expect(getMusicPlaybackEndSeconds(240)).toBe(239);
+    expect(getMusicPlaybackEndSeconds(3.5)).toBe(2.5);
+    expect(getMusicPlaybackEndSeconds(1.5)).toBe(1);
   });
 
   test("começa o fade dois segundos antes do limite e termina em um segundo", () => {
@@ -43,6 +45,9 @@ describe("limite e fade-out da música", () => {
     expect(getMusicEndFadeProgress(178.5, 180)).toBe(0.5);
     expect(getMusicEndFadeProgress(179, 180)).toBe(1);
     expect(getMusicEndFadeProgress(180, 180)).toBe(1);
+    expect(getMusicFadeStartSeconds(1.5)).toBe(0);
+    expect(getMusicEndFadeProgress(0.5, 1.5)).toBe(0.5);
+    expect(getMusicEndFadeProgress(1, 1.5)).toBe(1);
   });
 
   test("protege contra durações e posições inválidas", () => {

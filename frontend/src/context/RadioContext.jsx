@@ -830,8 +830,8 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         adPrefetchPromiseRef.current = prefetchTask;
       }
 
-      // Nas músicas acima de quatro minutos, inicia o fade aos 3:58,5
-      // e corta aos 4:00. Nas menores, usa o mesmo fade no fim natural.
+      // O fade começa dois segundos antes do limite efetivo e dura um segundo.
+      // A próxima peça entra assim que o fade termina, sem reproduzir a cauda silenciosa.
       if (a.currentTime >= endSeconds) {
         if (!mainEndedRef.current) finishMusicAtBoundary();
       }
