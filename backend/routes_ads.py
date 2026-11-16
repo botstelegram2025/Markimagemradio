@@ -651,13 +651,13 @@ async def ai_copy(body: CopyIn, user=Depends(staff)):
                     delta = chunk.choices[0].delta.content
                     if delta:
                         emitted_chars += len(delta)
-                        yield f"data: {json.dumps({'t': delta}, ensure_ascii=False)}\\n\\n"
+                        yield f"data: {json.dumps({'t': delta}, ensure_ascii=False)}\n\n"
             await record_usage(None, "openai:gpt-4o-mini", len(prompt) + emitted_chars,
                                0.0, None, user, kind="copy")
-            yield "data: [DONE]\\n\\n"
+            yield "data: [DONE]\n\n"
         except Exception as exc:
             await log_error("ai_copy_openai", str(exc), {"user_id": user.get("id"), "model": "gpt-4o-mini"})
-            yield f"data: {json.dumps({'error': 'Falha na API da OpenAI. Verifique a chave e os créditos.'}, ensure_ascii=False)}\\n\\n"
+            yield f"data: {json.dumps({'error': 'Falha na API da OpenAI. Verifique a chave e os créditos.'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
