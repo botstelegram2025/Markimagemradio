@@ -28,6 +28,7 @@ TESTED_DEFINITIONS = {
     "strip_mp3_metadata",
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
+    "public_ad_mix_filter",
 }
 selected_nodes = [
     node for node in ROUTES_TREE.body
@@ -49,11 +50,14 @@ test_namespace = {
     "MUSIC_PLAYS_PER_ACTIVE_CLIENT": 40,
     "PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS": 8.0,
     "take_next_eligible_track": take_next_eligible_track,
+    "PUBLIC_AD_VOICE_GAIN": 1.05,
+    "PUBLIC_AD_BACKGROUND_GAIN": 0.042,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
 
 PublicRadioBroadcaster = test_namespace["PublicRadioBroadcaster"]
+public_ad_mix_filter = test_namespace["public_ad_mix_filter"]
 iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
@@ -449,3 +453,15 @@ class SharedBroadcasterTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class PublicAdMixGainTests(unittest.TestCase):
+    def test_ad_voice_and_background_gains_are_each_raised_by_five_percent(self):
+        self.assertEqual(test_namespace["PUBLIC_AD_VOICE_GAIN"], 1.05)
+        self.assertEqual(test_namespace["PUBLIC_AD_BACKGROUND_GAIN"], 0.042)
+        mix_filter = public_ad_mix_filter()
+        self.assertIn("volume=1.050[voice]", mix_filter)
+        self.assertIn("volume=0.042[bed]", mix_filter)
+        self.assertIn("normalize=0[mix]", mix_filter)
+
