@@ -575,8 +575,6 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
             raise ValueError("A IA alterou o texto falado. Nenhuma alteração foi aplicada.")
 
         translated, has_tags = translate_emotion_tags(result)
-        if "[" in translated or "]" in translated:
-            raise ValueError("Foi retornada uma tag não reconhecida. Nenhuma alteração foi aplicada.")
         await record_usage(None, f"openai:{model}", len(body.text), 0.0, None, user, kind="auto_tags")
         return {"text": translated, "tags_added": has_tags}
     except ValueError as exc:
