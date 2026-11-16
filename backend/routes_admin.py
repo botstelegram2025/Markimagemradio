@@ -74,6 +74,20 @@ async def dashboard(user=Depends(staff)):
     return out
 
 
+# ---------------- client presence ----------------
+@router.post("/client/presence/heartbeat")
+async def client_presence_heartbeat(user=Depends(require_roles(ROLE_CLIENT))):
+    """Record client activity; stale heartbeats automatically become offline."""
+    stamp = now_iso()
+    session_started = user.get("session_started_at") or user.get("last_login_at") or stamp
+    await db.users.update_one({"id": user["id"]}, {"$set": {
+        "session_started_at": session_started,
+        "last_seen_at": stamp,
+        "session_active": True,
+    }})
+    return {"ok": True, "last_seen_at": stamp}
+
+
 # ---------------- clients ----------------
 class ClientIn(BaseModel):
     name: str = Field(min_length=2)
