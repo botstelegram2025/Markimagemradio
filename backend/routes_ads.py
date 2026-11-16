@@ -534,16 +534,24 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
     """Insert free-form vocal performance tags while preserving the spoken script."""
     try:
         from emergentintegrations.llm.chat import LlmChat, UserMessage, TextDelta, StreamDone
+        llm_key = (os.environ.get("EMERGENT_LLM_KEY") or "").strip()
+        if not llm_key:
+            raise HTTPException(503, "Tags automáticas indisponíveis: chave do serviço de IA não configurada.")
         prompt = (
             "You are an audio-performance director for Brazilian Portuguese supermarket radio ads. "
-            "Insert concise natural-language ElevenLabs v4 audio tags in square brackets where useful. "
-            "Use any appropriate tag vocabulary; do not use a fixed list. "
-            "Preserve every original spoken word, number, price, product name, and their order exactly. "
+            "Add only short ElevenLabs v4 delivery tags in square brackets. "
+            "Use ONLY these exact tags: [excited], [cheerful, upbeat delivery], "
+            "[confident, emphatic delivery], [projected, authoritative delivery], "
+            "[energetic, fast-paced delivery], [surprised, delighted delivery], "
+            "[clear, emphatic delivery], [urgent, energetic delivery], "
+            "[calm, clear delivery], [warm, friendly delivery]. "
+            "Tags must be in English; never write Portuguese directions inside brackets. "
+            "Preserve every original spoken word, number, price, product name, punctuation, and their order exactly. "
             "Only add bracketed vocal direction tags. Do not rewrite, remove, translate, or add spoken words. "
             "Return only the full text with tags.\n\nTEXT:\n" + body.text
         )
-        chat = LlmChat(api_key=os.environ["EMERGENT_LLM_KEY"], session_id=f"audio-tags-{new_id()}",
-                       system_message="Add vocal delivery tags without changing any spoken content.").with_model(
+        chat = LlmChat(api_key=llm_key, session_id=f"audio-tags-{new_id()}",
+                       system_message="Add only the approved English ElevenLabs v4 delivery tags. Never alter spoken copy.").with_model(
                            "anthropic", "claude-sonnet-5-5")
         chunks = []
         async for ev in chat.stream_message(UserMessage(text=prompt)):
@@ -560,9 +568,15 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
         return {"text": result, "tags_added": result != body.text}
     except ValueError as exc:
         raise HTTPException(422, str(exc))
+    except HTTPException:
+        raise
     except Exception as exc:
         await log_error("tts_auto_tags", str(exc), {"user_id": user.get("id")})
-        raise HTTPException(502, "Não foi possível adicionar as tags automaticamente.")
+        raise HTTPException(
+            502,
+            f"Falha no serviço de tags automáticas ({type(exc).__name__}). "
+            "O detalhe técnico foi registrado no backend.",
+        )
 
 
 class PreviewIn(BaseModel):

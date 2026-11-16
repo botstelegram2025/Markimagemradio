@@ -35,10 +35,70 @@ def _date(m):
     return f"{'primeiro' if d == 1 else _w(d)} de {MONTHS[mo - 1]}"
 
 
+# Portuguese production cues are editor-friendly aliases. ElevenLabs receives
+# concise delivery instructions in its v4 Audio Tags format, never the labels
+# themselves (which some voices may otherwise pronounce).
+PORTUGUESE_AUDIO_TAGS = {
+    "ABERTURA": "[confident, emphatic delivery]",
+    "ABERTURA FORTE": "[confident, emphatic delivery]",
+    "ALEGRE": "[cheerful, upbeat delivery]",
+    "ALEGRE E ANIMADO": "[cheerful, upbeat delivery]",
+    "ANIMADO": "[excited]",
+    "ANIMADA": "[excited]",
+    "TOM FORTE": "[projected, authoritative delivery]",
+    "VIBRANTE": "[energetic, fast-paced delivery]",
+    "RITMO ACELERADO": "[energetic, fast-paced delivery]",
+    "SURPRESA": "[surprised, delighted delivery]",
+    "FECHAMENTO MARCANTE": "[confident, emphatic delivery]",
+    "ÊNFASE NOS PREÇOS": "[clear, emphatic delivery]",
+    "TOM DE URGÊNCIA": "[urgent, energetic delivery]",
+    "TOM CALMO": "[calm, clear delivery]",
+    "SORRINDO": "[warm, friendly delivery]",
+}
+PAUSE_AUDIO_TAGS = {"PAUSA CURTA", "PAUSA"}
+ELEVEN_V4_AUDIO_TAGS = {
+    "excited",
+    "cheerful, upbeat delivery",
+    "confident, emphatic delivery",
+    "projected, authoritative delivery",
+    "energetic, fast-paced delivery",
+    "surprised, delighted delivery",
+    "clear, emphatic delivery",
+    "urgent, energetic delivery",
+    "calm, clear delivery",
+    "warm, friendly delivery",
+    "curious",
+    "whispering",
+    "shouting",
+    "laughs",
+    "sighs",
+}
+
+
 def translate_emotion_tags(text: str):
-    """Preserve free-form ElevenLabs Audio Tags without a fixed vocabulary."""
-    value = text or ""
-    return value, bool(re.search(r"\[[^\]\n]{1,120}\]", value))
+    """Translate known Portuguese cues and keep only approved ElevenLabs v4 tags."""
+    detected = False
+
+    def replace_tag(match):
+        nonlocal detected
+        raw = match.group(1).strip()
+        key = re.sub(r"\s+", " ", raw).upper()
+        if key in PAUSE_AUDIO_TAGS:
+            return " ... "
+        translated = PORTUGUESE_AUDIO_TAGS.get(key)
+        if translated is None:
+            normalized = re.sub(r"\s+", " ", raw).lower()
+            if normalized not in ELEVEN_V4_AUDIO_TAGS:
+                # Unknown bracketed text is an editorial note, not spoken copy.
+                return ""
+            translated = f"[{normalized}]"
+        detected = True
+        return translated
+
+    value = re.sub(r"\[([^\]\n]{1,120})\]", replace_tag, text or "")
+    value = re.sub(r"[ \t]{2,}", " ", value)
+    value = re.sub(r"\s+([,.!?])", r"\1", value)
+    return value.strip(), detected
 
 
 def strip_emotion_tags(text: str):
@@ -110,12 +170,19 @@ async def synthesize(text: str, voice: str, speed: float = 1.0, pause_s: float =
             raise ValueError("Clonagem de voz não configurada: informe a chave ElevenLabs em Configurações.")
         from elevenlabs.client import AsyncElevenLabs
         from elevenlabs import VoiceSettings
-        # As Audio Tags exigem Eleven v3/v4. Sem marcações, preservamos o modelo configurado.
+        # Audio Tags are supported by Eleven v4/v3. Use v4 whenever a valid
+        # delivery tag exists; otherwise preserve the configured model.
         model_id = "eleven_v4" if has_emotion_tags else s["elevenlabs_model"]
-        final = apply_pauses(norm, pause_s, "elevenlabs_audio_tags" if has_emotion_tags else "elevenlabs")
+        supports_audio_tags = model_id in {"eleven_v4", "eleven_v3"}
+        final = apply_pauses(norm, pause_s, "elevenlabs_audio_tags" if supports_audio_tags else "elevenlabs")
         cli = AsyncElevenLabs(api_key=s["elevenlabs_api_key"], timeout=60)
-        vs = VoiceSettings(stability=stability, similarity_boost=0.85, style=style, use_speaker_boost=True,
-                           speed=max(0.7, min(1.2, speed)))
+        # Eleven v4/v3 accept stability and similarity only. Sending style/speed
+        # settings to these models can cause invalid requests or be ignored.
+        if supports_audio_tags:
+            vs = VoiceSettings(stability=stability, similarity_boost=0.85)
+        else:
+            vs = VoiceSettings(stability=stability, similarity_boost=0.85, style=style,
+                               use_speaker_boost=True, speed=max(0.7, min(1.2, speed)))
         audio = b""
         async for chunk in cli.text_to_speech.convert(voice_id=prof["elevenlabs_voice_id"], text=final,
                                                       model_id=model_id, voice_settings=vs,
