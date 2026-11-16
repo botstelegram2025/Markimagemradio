@@ -27,7 +27,7 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     if (!user || user.role !== "cliente") return undefined;
-    const heartbeat = () => api.post("/auth/heartbeat").catch(() => {});
+    const heartbeat = () => api.post("/client/presence/heartbeat").catch(() => {});
     heartbeat();
     const timer = setInterval(heartbeat, 5 * 60 * 1000);
     return () => clearInterval(timer);
