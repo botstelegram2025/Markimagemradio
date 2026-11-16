@@ -39,18 +39,19 @@ def _date(m):
 # concise delivery instructions in its v4 Audio Tags format, never the labels
 # themselves (which some voices may otherwise pronounce).
 PORTUGUESE_AUDIO_TAGS = {
-    "ABERTURA": "[confident, emphatic delivery]",
-    "ABERTURA FORTE": "[confident, emphatic delivery]",
-    "ALEGRE": "[cheerful, upbeat delivery]",
-    "ALEGRE E ANIMADO": "[cheerful, upbeat delivery]",
+    "ABERTURA": "[confident, emphatic announcer delivery]",
+    "ABERTURA FORTE": "[confident, emphatic announcer delivery]",
+    "ALEGRE": "[happy]",
+    "TOM ALEGRE": "[happy]",
+    "ALEGRE E ANIMADO": "[excited]",
     "ANIMADO": "[excited]",
     "ANIMADA": "[excited]",
-    "TOM FORTE": "[projected, authoritative delivery]",
-    "VIBRANTE": "[energetic, fast-paced delivery]",
-    "RITMO ACELERADO": "[energetic, fast-paced delivery]",
-    "SURPRESA": "[surprised, delighted delivery]",
-    "FECHAMENTO MARCANTE": "[confident, emphatic delivery]",
-    "ÊNFASE NOS PREÇOS": "[clear, emphatic delivery]",
+    "TOM FORTE": "[strong, projected announcer voice]",
+    "VIBRANTE": "[energetic, upbeat announcer delivery]",
+    "RITMO ACELERADO": "[energetic, upbeat announcer delivery]",
+    "SURPRESA": "[surprised]",
+    "FECHAMENTO MARCANTE": "[confident, emphatic announcer delivery]",
+    "ÊNFASE NOS PREÇOS": "[clear, emphatic announcer delivery]",
     "TOM DE URGÊNCIA": "[urgent, energetic delivery]",
     "TOM CALMO": "[calm, clear delivery]",
     "SORRINDO": "[warm, friendly delivery]",
@@ -58,6 +59,22 @@ PORTUGUESE_AUDIO_TAGS = {
 PAUSE_AUDIO_TAGS = {"PAUSA CURTA", "PAUSA"}
 ELEVEN_V4_AUDIO_TAGS = {
     "excited",
+    "happy",
+    "surprised",
+    "curious",
+    "whispers",
+    "shouts",
+    "laughing",
+    "clears throat",
+    "sighs",
+    "confident, emphatic announcer delivery",
+    "strong, projected announcer voice",
+    "energetic, upbeat announcer delivery",
+    "clear, emphatic announcer delivery",
+    "urgent, energetic delivery",
+    "warm, friendly delivery",
+    "calm, clear delivery",
+    # Backward compatibility with already-saved scripts.
     "cheerful, upbeat delivery",
     "confident, emphatic delivery",
     "projected, authoritative delivery",
@@ -65,14 +82,11 @@ ELEVEN_V4_AUDIO_TAGS = {
     "surprised, delighted delivery",
     "clear, emphatic delivery",
     "urgent, energetic delivery",
-    "calm, clear delivery",
-    "warm, friendly delivery",
-    "curious",
     "whispering",
     "shouting",
     "laughs",
-    "sighs",
 }
+
 
 
 def translate_emotion_tags(text: str):
@@ -179,7 +193,10 @@ async def synthesize(text: str, voice: str, speed: float = 1.0, pause_s: float =
         # Eleven v4/v3 accept stability and similarity only. Sending style/speed
         # settings to these models can cause invalid requests or be ignored.
         if supports_audio_tags:
-            vs = VoiceSettings(stability=stability, similarity_boost=0.85)
+            # Tags expressivas funcionam melhor com estabilidade mais baixa.
+            # Mantém o valor definido pelo usuário quando já for mais baixo.
+            expressive_stability = min(float(stability), 0.4) if has_emotion_tags else float(stability)
+            vs = VoiceSettings(stability=expressive_stability, similarity_boost=0.75)
         else:
             vs = VoiceSettings(stability=stability, similarity_boost=0.85, style=style,
                                use_speaker_boost=True, speed=max(0.7, min(1.2, speed)))
