@@ -539,7 +539,7 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
 
     from openai import AsyncOpenAI
 
-    model = "gpt-4o-mini"
+    model = "gpt-6-luna"
     prompt = (
         "Você é diretor de interpretação vocal para anúncios de supermercado em português brasileiro. "
         "Insira poucas tags de interpretação ElevenLabs v4, somente nos pontos em que a emoção ou a entrega mudar. "
@@ -558,8 +558,8 @@ async def auto_audio_tags(body: AutoTagsIn, user=Depends(staff)):
         client = AsyncOpenAI(api_key=api_key, timeout=45)
         response = await client.chat.completions.create(
             model=model,
-            temperature=0.2,
-            max_tokens=2500,
+            max_completion_tokens=2500,
+            extra_body={"reasoning_effort": "none"},
             messages=[
                 {"role": "system", "content": "Preserve exatamente o texto falado. Adicione apenas tags vocais permitidas."},
                 {"role": "user", "content": prompt},
@@ -634,9 +634,9 @@ async def ai_copy(body: CopyIn, user=Depends(staff)):
         emitted_chars = 0
         try:
             stream = await client.chat.completions.create(
-                model="gpt-4o-mini",
-                temperature=0.7,
-                max_tokens=max(300, min(1800, words * 3)),
+                model="gpt-6-luna",
+                max_completion_tokens=max(300, min(1800, words * 3)),
+                extra_body={"reasoning_effort": "none"},
                 messages=[
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -650,11 +650,11 @@ async def ai_copy(body: CopyIn, user=Depends(staff)):
                     if delta:
                         emitted_chars += len(delta)
                         yield f"data: {json.dumps({'t': delta}, ensure_ascii=False)}\n\n"
-            await record_usage(None, "openai:gpt-4o-mini", len(prompt) + emitted_chars,
+            await record_usage(None, "openai:gpt-6-luna", len(prompt) + emitted_chars,
                                0.0, None, user, kind="copy")
             yield "data: [DONE]\n\n"
         except Exception as exc:
-            await log_error("ai_copy_openai", str(exc), {"user_id": user.get("id"), "model": "gpt-4o-mini"})
+            await log_error("ai_copy_openai", str(exc), {"user_id": user.get("id"), "model": "gpt-6-luna"})
             yield f"data: {json.dumps({'error': 'Falha na API da OpenAI. Verifique a chave e os créditos.'}, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
