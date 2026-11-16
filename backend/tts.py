@@ -35,44 +35,16 @@ def _date(m):
     return f"{'primeiro' if d == 1 else _w(d)} de {MONTHS[mo - 1]}"
 
 
-EMOTION_TAGS = {
-    "ABERTURA FORTE": "[excited] [shouts]",
-    "ANIMADO": "[excited]",
-    "TOM FORTE": "[confident] [shouts]",
-    "VIBRANTE": "[excited] [energetic]",
-    "ALEGRE": "[happy]",
-    "SURPRESA": "[surprised]",
-    "PAUSA CURTA": "[short pause]",
-    "FECHAMENTO MARCANTE": "[confident] [excited]",
-    "TOM CALOROSO": "[warm]",
-    "TOM URGENTE": "[urgent] [excited]",
-    "EMOCIONADO": "[moved]",
-}
-
-
 def translate_emotion_tags(text: str):
-    """Converte marcações editoriais em português para Audio Tags nativas do Eleven v4/v3."""
-    used = []
-
-    def replace_tag(match):
-        label = re.sub(r"\s+", " ", match.group(1).strip()).upper()
-        mapped = EMOTION_TAGS.get(label)
-        if not mapped:
-            return match.group(0)
-        used.append(label)
-        return mapped
-
-    translated = re.sub(r"\[([^\]\n]{2,48})\]", replace_tag, text or "")
-    return translated, bool(used)
-
+    """Preserve free-form bracketed ElevenLabs Audio Tags without a fixed vocabulary."""
+    value = text or ""
+    return value, bool(re.search(r"\\[[^\\]\\n]{1,120}\\]", value))
 
 
 def strip_emotion_tags(text: str):
-    """Remove marcações editoriais conhecidas quando a voz escolhida não suporta Audio Tags."""
-    clean = text or ""
-    for label in EMOTION_TAGS:
-        clean = re.sub(r"\[" + re.escape(label) + r"\]", "", clean, flags=re.IGNORECASE)
-    return re.sub(r"\s{2,}", " ", clean).strip()
+    """Remove all bracketed directions so unsupported providers never speak them."""
+    clean = re.sub(r"\\[[^\\]\\n]{1,120}\\]", "", text or "")
+    return re.sub(r"\\s{2,}", " ", clean).strip()
 
 def normalize_text(text: str, pronunciations: list, speak_prices=True, speak_dates=True) -> str:
     t = text
