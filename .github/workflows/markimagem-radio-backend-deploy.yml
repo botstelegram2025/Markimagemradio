@@ -37,6 +37,7 @@ jobs:
         run: |
           python -m unittest discover -s tests -p "test_continuous_audio.py" -v
           python -m unittest discover -s tests -p "test_public_radio_stream.py" -v
+          python -m unittest discover -s tests -p "test_tts_emotion_tags.py" -v
       - name: Empacotar somente arquivos do backend necessários
         run: |
           set -euo pipefail
