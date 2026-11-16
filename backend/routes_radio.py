@@ -821,6 +821,19 @@ def iter_mp3_stream_chunks(data: bytes, target_seconds: float = PUBLIC_STREAM_CH
         yield bytes(chunk), chunk_duration
 
 
+PUBLIC_AD_VOICE_GAIN = 1.05
+PUBLIC_AD_BACKGROUND_GAIN = 0.042
+
+
+def public_ad_mix_filter():
+    """Keep the music bed behind the voice while raising both channels by 5%."""
+    return (
+        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
+        f"[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_BACKGROUND_GAIN:.3f}[bed];"
+        "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]"
+    )
+
+
 def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
     """Mix the voice with a quiet background bed, returning the original voice on failure."""
     ffmpeg = shutil.which("ffmpeg")
@@ -838,10 +851,7 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
             ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", str(voice_path),
             "-stream_loop", "-1", "-i", str(background_path),
-            "-filter_complex",
-            "[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=1.0[voice];"
-            "[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume=0.04[bed];"
-            "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]",
+            "-filter_complex", public_ad_mix_filter(),
             "-map", "[mix]", "-vn", "-ac", "2", "-ar", "44100",
             "-c:a", "libmp3lame", "-b:a", "128k",
             "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
