@@ -17,13 +17,13 @@ VENV_PY="$APP/.venv/bin/python"
 [[ -d "$PAYLOAD_DIR" && ! -L "$PAYLOAD_DIR" ]] || { echo "Pacote ausente ou inválido"; exit 3; }
 [[ "$(stat -c '%U' "$PAYLOAD_DIR")" == "$DEPLOY_USER" ]] || { echo "Proprietário do pacote inválido"; exit 3; }
 
-FILES=(server.py routes_audio_library.py continuous_audio.py)
+FILES=(server.py routes_audio_library.py continuous_audio.py routes_ads.py tts.py)
 for f in "${FILES[@]}"; do
   [[ -f "$PAYLOAD_DIR/$f" && ! -L "$PAYLOAD_DIR/$f" && -s "$PAYLOAD_DIR/$f" ]] || { echo "Arquivo ausente/inválido: $f"; exit 4; }
 done
 
-echo "Validando sintaxe dos três arquivos..."
-"$VENV_PY" -m py_compile "$PAYLOAD_DIR/server.py" "$PAYLOAD_DIR/routes_audio_library.py" "$PAYLOAD_DIR/continuous_audio.py"
+echo "Validando sintaxe dos arquivos do backend..."
+"$VENV_PY" -m py_compile "$PAYLOAD_DIR/server.py" "$PAYLOAD_DIR/routes_audio_library.py" "$PAYLOAD_DIR/continuous_audio.py" "$PAYLOAD_DIR/routes_ads.py" "$PAYLOAD_DIR/tts.py"
 
 STAMP="$(date +%Y%m%d-%H%M%S)"
 BACKUP="$APP/backups/backend-deploy-$STAMP"
@@ -56,9 +56,9 @@ trap rollback ERR
 
 echo "Criando cópia temporária e preservando os arquivos atuais..."
 for f in "${FILES[@]}"; do install -m 0644 "$PAYLOAD_DIR/$f" "$STAGE/$f"; done
-"$VENV_PY" -m py_compile "$STAGE/server.py" "$STAGE/routes_audio_library.py" "$STAGE/continuous_audio.py"
+"$VENV_PY" -m py_compile "$STAGE/server.py" "$STAGE/routes_audio_library.py" "$STAGE/continuous_audio.py" "$STAGE/routes_ads.py" "$STAGE/tts.py"
 
-echo "Instalando somente server.py, routes_audio_library.py e continuous_audio.py..."
+echo "Instalando os arquivos de backend autorizados..."
 INSTALLED=1
 for f in "${FILES[@]}"; do install -o root -g root -m 0644 "$STAGE/$f" "$BACKEND/$f"; done
 
@@ -73,7 +73,7 @@ done
 systemctl is-active --quiet "$SERVICE"
 curl -fsS --max-time 8 http://127.0.0.1:8101/openapi.json -o "$STAGE/openapi.json"
 
-echo "Conferindo se as rotas do Banco de gravações foram registradas..."
+echo "Conferindo se as rotas do Banco de gravações e do TTS foram registradas..."
 "$VENV_PY" - "$STAGE/openapi.json" <<'PY'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f:
@@ -82,6 +82,7 @@ paths = spec.get("paths", {})
 required = {
     "/api/admin/audio-library",
     "/api/admin/audio-library/import-existing-ads",
+    "/api/admin/tts/auto-tags",
 }
 missing = sorted(required - set(paths))
 if missing:

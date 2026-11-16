@@ -32,11 +32,18 @@ jobs:
         run: bash -n scripts/deploy-production-backend.sh scripts/install-backend-deploy-executor.sh
       - name: Verificar sintaxe Python
         run: python -m compileall -q backend
+      - name: Instalar dependências mínimas dos testes de TTS
+        run: python -m pip install fastapi==0.110.1 motor==3.7.1 python-dotenv==1.2.4 bcrypt==4.1.3 PyJWT==2.15.0 requests==2.34.2 cryptography==50.0.2 mutagen==1.48.1 num2words==0.5.14
       - name: Testar políticas e streaming
         working-directory: backend
+        env:
+          MONGO_URL: "mongodb://127.0.0.1:27017/markimagem_ci_tests"
+          DB_NAME: "markimagem_ci_tests"
+          JWT_SECRET: "ci-only-not-a-production-secret"
         run: |
           python -m unittest discover -s tests -p "test_continuous_audio.py" -v
           python -m unittest discover -s tests -p "test_public_radio_stream.py" -v
+          python -m unittest discover -s tests -p "test_tts_emotion_tags.py" -v
       - name: Empacotar somente arquivos do backend necessários
         run: |
           set -euo pipefail
@@ -44,6 +51,8 @@ jobs:
           cp backend/server.py release/
           cp backend/routes_audio_library.py release/
           cp backend/continuous_audio.py release/
+          cp backend/routes_ads.py release/
+          cp backend/tts.py release/
       - uses: actions/upload-artifact@v4
         with:
           name: markimagem-radio-backend-release
@@ -94,7 +103,7 @@ jobs:
           PORT="${PORT:-22}"
           REMOTE="/tmp/markimagemradio-backend-deploy-$GITHUB_SHA"
           ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$USER@$HOST" "install -d -m 700 '$REMOTE'"
-          scp -P "$PORT" release/server.py release/routes_audio_library.py release/continuous_audio.py "$USER@$HOST:$REMOTE/"
+          scp -P "$PORT" release/server.py release/routes_audio_library.py release/continuous_audio.py release/routes_ads.py release/tts.py "$USER@$HOST:$REMOTE/"
       - name: Publicar somente o backend
         env:
           HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
