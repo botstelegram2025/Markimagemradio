@@ -191,7 +191,7 @@ export default function Programming() {
                 <Button onClick={saveDriveSettings} disabled={driveBusy || !driveUrl.trim()}>Salvar seleção de pastas</Button>
                 <Button variant="secondary" onClick={syncDrive} disabled={driveBusy || selectedFolders.length === 0}>{driveBusy ? "Processando..." : "Sincronizar músicas selecionadas"}</Button>
               </div>
-              <p className="text-xs text-slate-400">Músicas em cache: {driveCount} {driveLastSync ? `• Última sincronização: ${new Date(driveLastSync).toLocaleString("pt-BR")}` : "• Ainda não sincronizado"}</p>
+              <p className="text-xs text-slate-400">Músicas em cache: {driveCount} • Verificação automática a cada hora. {driveLastSync ? `• Última sincronização: ${new Date(driveLastSync).toLocaleString("pt-BR")}` : "• Ainda não sincronizado"}</p>
             </div>
           )}
           {musicSource === "vps" && <p className="text-xs text-slate-400">A rádio continuará utilizando a playlist e os arquivos já armazenados na VPS.</p>}
