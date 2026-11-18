@@ -259,3 +259,35 @@ async def sync_drive_music(business_id: str, user=Depends(superadmin)):
                 {"accepted": accepted, "rejected": len(rejected), "total": len(drive_files)})
     return {"ok": True, "total": len(drive_files), "new_or_updated": accepted,
             "available_tracks": len(active_ids), "rejected": rejected, "last_sync_at": now_iso()}
+
+
+
+async def sync_due_drive_sources():
+    """Sincroniza fontes Drive ativas no máximo uma vez por hora pelo cron existente."""
+    configs = await db.radio_music_sources.find(
+        {"source": "drive", "root_folder_id": {"$ne": ""}}, {"_id": 0}
+    ).to_list(500)
+    result = {"checked": 0, "synced": 0, "failed": 0}
+    now_utc = datetime.now(timezone.utc)
+    for config in configs:
+        last = config.get("last_sync_at")
+        if last:
+            try:
+                last_dt = datetime.fromisoformat(last.replace("Z", "+00:00"))
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                if (now_utc - last_dt).total_seconds() < 3600:
+                    continue
+            except (TypeError, ValueError):
+                pass
+        result["checked"] += 1
+        try:
+            await sync_drive_music(config["business_id"], {"id": "sistema"})
+            result["synced"] += 1
+        except Exception as exc:
+            result["failed"] += 1
+            await db.radio_music_sources.update_one(
+                {"business_id": config["business_id"]},
+                {"$set": {"sync_error": str(exc)[:300], "last_sync_attempt_at": now_iso()}}
+            )
+    return result
