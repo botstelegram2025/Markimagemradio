@@ -15,6 +15,7 @@ from core import (db, now, now_iso, new_id, today_str, local_now, require_roles,
                   ROLE_CLIENT, STAFF, AD_PLAYABLE, subscription_access, init_storage, audit_local_storage,
                   delete_file_if_unreferenced)
 from routes_billing import subscription_maintenance
+from routes_drive import sync_due_drive_sources
 from ad_cleanup_policy import AD_RETENTION_DAYS, expired_archives_query
 
 router = APIRouter()
@@ -714,7 +715,7 @@ async def archived_ads_cleanup_preview(user=Depends(superadmin)):
 
 
 async def run_maintenance(run_id):
-    res = {"ads": await ad_maintenance(), "subscriptions": await subscription_maintenance()}
+    res = {"ads": await ad_maintenance(), "subscriptions": await subscription_maintenance(),\n           "drive_music": await sync_due_drive_sources()}
     await db.cron_runs.update_one({"run_id": run_id}, {"$set": {"result": res, "finished_at": now_iso()}})
     return res
 
