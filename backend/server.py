@@ -1,3 +1,4 @@
+import asyncio
 import os
 import time
 from collections import defaultdict, deque
@@ -78,8 +79,24 @@ PLANS = [
 ]
 
 
+_drive_sync_task = None
+
+
+async def drive_music_sync_loop():
+    # Verifica periodicamente; cada estabelecimento é sincronizado no máximo
+    # uma vez por hora pela função sync_due_drive_sources.
+    while True:
+        try:
+            await routes_drive.sync_due_drive_sources()
+        except Exception as exc:
+            logger.warning("Falha na sincronização agendada do Google Drive: %s", exc)
+        await asyncio.sleep(900)
+
+
 @app.on_event("startup")
 async def startup():
+    global _drive_sync_task
+    _drive_sync_task = asyncio.create_task(drive_music_sync_loop())
     await db.audio_library.create_index("dedup_key", unique=True, sparse=True)
     await db.audio_library.create_index([("business_id", 1), ("status", 1), ("category", 1)])
     await db.audio_library_jobs.create_index("ad_id", unique=True)
@@ -136,3 +153,15 @@ async def startup():
 async def shutdown():
     from core import client
     client.close()
+
+
+
+@app.on_event("shutdown")
+async def shutdown_drive_music_sync():
+    global _drive_sync_task
+    if _drive_sync_task:
+        _drive_sync_task.cancel()
+        try:
+            await _drive_sync_task
+        except asyncio.CancelledError:
+            pass
