@@ -127,15 +127,28 @@ def select_music_track(queue, tracks_by_id, recent_ids, genres=None, allow_recen
 
 
 async def next_track(state, rules, dt, business_id, allow_recent_fallback=False):
-    pl = await db.playlists.find_one({"active": True}, P)
-    if not pl or not pl.get("items"):
+    # A origem musical é isolada por estabelecimento. O modo VPS mantém
+    # integralmente a playlist global legada; Drive usa apenas faixas locais
+    # sincronizadas e vinculadas ao próprio cliente.
+    source = await db.radio_music_sources.find_one({"business_id": business_id}, P) or {}
+    use_drive = source.get("source") == "drive"
+    if use_drive:
+        items = list(dict.fromkeys(source.get("track_ids") or []))
+        playlist_id = f"drive:{business_id}:{source.get('last_sync_at') or 'unsynced'}"
+    else:
+        pl = await db.playlists.find_one({"active": True}, P)
+        if not pl or not pl.get("items"):
+            return None, state
+        items = pl["items"]
+        playlist_id = pl["id"]
+
+    if not items:
         return None, state
 
-    if state.get("playlist_id") != pl["id"]:
-        state["playlist_id"], state["pos"] = pl["id"], 0
+    if state.get("playlist_id") != playlist_id:
+        state["playlist_id"], state["pos"] = playlist_id, 0
         state["music_queue"] = []
 
-    items = pl["items"]
     n = len(items)
     if not n:
         return None, state
@@ -146,11 +159,12 @@ async def next_track(state, rules, dt, business_id, allow_recent_fallback=False)
             genres = dp["genres"]
             break
 
+    track_query = {"id": {"$in": items}, "status": "ativa"}
+    if use_drive:
+        track_query.update({"business_id": business_id, "source": "google_drive"})
     tracks = {
         t["id"]: t
-        for t in await db.tracks.find(
-            {"id": {"$in": items}, "status": "ativa"}, P
-        ).to_list(50000)
+        for t in await db.tracks.find(track_query, P).to_list(50000)
     }
 
     # Evita repetir músicas tocadas nas últimas três horas neste estabelecimento;
