@@ -167,6 +167,23 @@ async def next_track(state, rules, dt, business_id, allow_recent_fallback=False)
         for t in await db.tracks.find(track_query, P).to_list(50000)
     }
 
+    # Se o Drive ainda não foi sincronizado ou não possui faixas válidas,
+    # mantém a rádio no ar usando a playlist VPS existente como contingência.
+    if use_drive and not tracks:
+        fallback = await db.playlists.find_one({"active": True}, P)
+        fallback_items = (fallback or {}).get("items") or []
+        if fallback_items:
+            use_drive = False
+            items = fallback_items
+            tracks = {
+                t["id"]: t
+                for t in await db.tracks.find(
+                    {"id": {"$in": items}, "status": "ativa"}, P
+                ).to_list(50000)
+            }
+            state["music_queue"] = []
+            state["playlist_id"] = f"vps-fallback:{fallback.get('id')}"
+
     # Evita repetir músicas tocadas nas últimas três horas neste estabelecimento;
     # a ordem da seleção é definida pelo baralho aleatório persistido por estação.
     cutoff = (now() - timedelta(hours=3)).isoformat()
