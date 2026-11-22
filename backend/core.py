@@ -353,7 +353,7 @@ async def audit_local_storage(sample_limit: int = 20) -> dict:
 
 # ---------- settings (secrets encrypted at rest) ----------
 _fernet = Fernet(base64.urlsafe_b64encode(hashlib.sha256(JWT_SECRET.encode()).digest()))
-SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key", "openai_api_key")
+SECRET_KEYS = ("mp_access_token", "mp_webhook_secret", "elevenlabs_api_key", "openai_api_key", "google_oauth_client_secret")
 DEFAULT_SETTINGS = {
     "platform_name": "MarkImagem Rádio Web",
     "support_email": "markimagem2014@gmail.com",
@@ -364,6 +364,8 @@ DEFAULT_SETTINGS = {
     "mp_webhook_secret": "",
     "elevenlabs_api_key": "",
     "openai_api_key": "",
+    "google_oauth_client_id": "",
+    "google_oauth_client_secret": "",
     "elevenlabs_model": "eleven_multilingual_v2",
     "openai_tts_model": "tts-1-hd",
     "default_voice": "openai:onyx",
@@ -374,6 +376,14 @@ DEFAULT_SETTINGS = {
     "email_enabled": False,
     "playlist_max_hours": MAX_PLAYLIST_HOURS,
 }
+
+
+def encrypt_secret(value: str) -> str:
+    return _fernet.encrypt(value.encode()).decode()
+
+
+def decrypt_secret(value: str) -> str:
+    return _fernet.decrypt(value.encode()).decode()
 
 
 async def get_settings(secrets=False) -> dict:
