@@ -7,8 +7,6 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import RedirectResponse
 from google.auth.transport.requests import Request as GoogleRequest
-from google.oauth2.credentials import Credentials
-from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from mutagen.mp3 import MP3
@@ -244,7 +242,7 @@ async def sync_drive_music(business_id: str, user=Depends(superadmin)):
     config = await db.radio_music_sources.find_one({"business_id": business_id}, {"_id": 0})
     if not config or not config.get("root_folder_id"):
         raise HTTPException(400, "Cadastre o link da pasta do Google Drive antes de sincronizar.")
-    service = drive_service(await drive_credentials())
+    service = drive_service(await drive_service_credentials())
     try:
         tree = folder_tree(service, config["root_folder_id"])
         selected = selected_folder_ids(tree, config.get("selected_folder_ids") or [])
