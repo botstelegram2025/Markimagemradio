@@ -116,6 +116,15 @@ async def drive_oauth_callback(request: Request, code: str = "", state: str = ""
     state_doc = await db.radio_drive_oauth_states.find_one({"state": state}, {"_id": 0})
     if not state_doc:
         raise HTTPException(400, "Estado OAuth inválido ou expirado. Inicie a conexão novamente.")
+    try:
+        created = datetime.fromisoformat(state_doc["created_at"].replace("Z", "+00:00"))
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if (datetime.now(timezone.utc) - created).total_seconds() > 600:
+            await db.radio_drive_oauth_states.delete_one({"state": state})
+            raise HTTPException(400, "A autorização expirou. Inicie a conexão novamente.")
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(400, "Estado OAuth inválido. Inicie a conexão novamente.")
     await db.radio_drive_oauth_states.delete_one({"state": state})
     settings = await get_settings(secrets=True)
     client_config = {"web": {
