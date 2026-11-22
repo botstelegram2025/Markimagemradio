@@ -1,17 +1,20 @@
 import io
-import json
+import secrets
 import os
 import re
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
-from google.oauth2.service_account import Credentials
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import RedirectResponse
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import Flow
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseDownload
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3
 
-from core import db, new_id, now_iso, store_file, require_roles, ROLE_SUPER, audit
+from core import db, new_id, now_iso, store_file, require_roles, ROLE_SUPER, audit, get_settings, encrypt_secret, decrypt_secret
 
 router = APIRouter()
 superadmin = require_roles(ROLE_SUPER)
@@ -29,16 +32,125 @@ def extract_folder_id(value):
     return match.group(1)
 
 
-def drive_service():
-    raw = os.environ.get("GOOGLE_DRIVE_SERVICE_ACCOUNT_JSON", "").strip()
-    if not raw:
-        raise HTTPException(503, "Integração Google Drive ainda não configurada no servidor.")
+def oauth_redirect_uri():
+    frontend = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    if not frontend:
+        raise HTTPException(503, "URL pública do sistema não configurada.")
+    return f"{frontend}/api/admin/music/drive/oauth/callback"
+
+
+async def drive_credentials():
+    settings = await get_settings(secrets=True)
+    client_id = (settings.get("google_oauth_client_id") or "").strip()
+    client_secret = (settings.get("google_oauth_client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise HTTPException(503, "Configure o Client ID e o Client Secret do Google nas Configurações.")
+    connection = await db.radio_drive_oauth.find_one({"key": "global"}, {"_id": 0}) or {}
+    token = connection.get("token_encrypted")
+    if not token:
+        raise HTTPException(503, "Conecte uma conta Google antes de acessar o Drive.")
     try:
-        info = json.loads(raw)
-        credentials = Credentials.from_service_account_info(info, scopes=DRIVE_SCOPES)
-        return build("drive", "v3", credentials=credentials, cache_discovery=False)
+        info = json.loads(decrypt_secret(token))
+        credentials = Credentials.from_authorized_user_info(info, scopes=DRIVE_SCOPES)
+        if credentials.expired and credentials.refresh_token:
+            credentials.refresh(GoogleRequest())
+            await db.radio_drive_oauth.update_one(
+                {"key": "global"}, {"$set": {"token_encrypted": encrypt_secret(credentials.to_json()),
+                "updated_at": now_iso()}}, upsert=True
+            )
+        if not credentials.valid:
+            raise ValueError("Token OAuth inválido")
+        return credentials
+    except HTTPException:
+        raise
     except Exception:
-        raise HTTPException(503, "Credencial de serviço do Google Drive inválida.")
+        raise HTTPException(503, "A autorização do Google expirou ou foi revogada. Conecte novamente.")
+
+
+def drive_service(credentials=None):
+    if credentials is None:
+        raise RuntimeError("Credenciais Google ausentes")
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+@router.get("/admin/music/drive/oauth/status")
+async def drive_oauth_status(user=Depends(superadmin)):
+    settings = await get_settings()
+    connection = await db.radio_drive_oauth.find_one({"key": "global"}, {"_id": 0}) or {}
+    return {
+        "configured": bool(settings.get("google_oauth_client_id") and settings.get("google_oauth_client_secret")),
+        "connected": bool(connection.get("token_encrypted")),
+        "email": connection.get("email") or "",
+        "connected_at": connection.get("connected_at"),
+    }
+
+
+@router.get("/admin/music/drive/oauth/start")
+async def drive_oauth_start(user=Depends(superadmin)):
+    settings = await get_settings(secrets=True)
+    client_id = (settings.get("google_oauth_client_id") or "").strip()
+    client_secret = (settings.get("google_oauth_client_secret") or "").strip()
+    if not client_id or not client_secret:
+        raise HTTPException(400, "Cadastre o Client ID e o Client Secret nas Configurações.")
+    client_config = {"web": {
+        "client_id": client_id, "client_secret": client_secret,
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "redirect_uris": [oauth_redirect_uri()],
+    }}
+    flow = Flow.from_client_config(client_config, scopes=DRIVE_SCOPES, redirect_uri=oauth_redirect_uri())
+    authorization_url, state = flow.authorization_url(
+        access_type="offline", include_granted_scopes="true", prompt="consent"
+    )
+    await db.radio_drive_oauth_states.insert_one({
+        "state": state, "user_id": user["id"], "created_at": now_iso(),
+    })
+    return {"authorization_url": authorization_url}
+
+
+@router.get("/admin/music/drive/oauth/callback")
+async def drive_oauth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
+    frontend = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
+    if error:
+        return RedirectResponse(f"{frontend}/admin/programming?drive_oauth=denied")
+    state_doc = await db.radio_drive_oauth_states.find_one({"state": state}, {"_id": 0})
+    if not state_doc:
+        raise HTTPException(400, "Estado OAuth inválido ou expirado. Inicie a conexão novamente.")
+    await db.radio_drive_oauth_states.delete_one({"state": state})
+    settings = await get_settings(secrets=True)
+    client_config = {"web": {
+        "client_id": settings.get("google_oauth_client_id", ""),
+        "client_secret": settings.get("google_oauth_client_secret", ""),
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "redirect_uris": [oauth_redirect_uri()],
+    }}
+    try:
+        flow = Flow.from_client_config(client_config, scopes=DRIVE_SCOPES, state=state,
+                                       redirect_uri=oauth_redirect_uri())
+        flow.fetch_token(code=code)
+        credentials = flow.credentials
+        if not credentials.refresh_token:
+            raise ValueError("Google não forneceu refresh token")
+        import requests
+        profile = requests.get("https://www.googleapis.com/oauth2/v2/userinfo",
+                               headers={"Authorization": f"Bearer {credentials.token}"}, timeout=15)
+        profile.raise_for_status()
+        email = profile.json().get("email", "")
+        await db.radio_drive_oauth.update_one({"key": "global"}, {"$set": {
+            "key": "global", "email": email, "token_encrypted": encrypt_secret(credentials.to_json()),
+            "connected_at": now_iso(), "updated_at": now_iso(),
+        }}, upsert=True)
+    except Exception:
+        raise HTTPException(400, "Não foi possível concluir a autorização do Google. Verifique o OAuth e tente novamente.")
+    return RedirectResponse(f"{frontend}/admin/programming?drive_oauth=connected")
+
+
+@router.post("/admin/music/drive/oauth/disconnect")
+async def drive_oauth_disconnect(user=Depends(superadmin)):
+    await db.radio_drive_oauth.delete_one({"key": "global"})
+    await audit(user, "google_drive_disconnect", "google_drive_oauth", "global", {})
+    return {"ok": True}
 
 
 def list_children(service, parent_id):
@@ -130,7 +242,7 @@ async def get_drive_tree(business_id: str, user=Depends(superadmin)):
     folder_id = config.get("root_folder_id")
     if not folder_id:
         raise HTTPException(404, "Cadastre primeiro o link da pasta do Google Drive.")
-    service = drive_service()
+    service = drive_service(await drive_credentials())
     try:
         meta = service.files().get(fileId=folder_id, fields="id,name,mimeType", supportsAllDrives=True).execute()
         if meta.get("mimeType") != "application/vnd.google-apps.folder":
@@ -187,7 +299,7 @@ async def sync_drive_music(business_id: str, user=Depends(superadmin)):
     config = await db.radio_music_sources.find_one({"business_id": business_id}, {"_id": 0})
     if not config or not config.get("root_folder_id"):
         raise HTTPException(400, "Cadastre o link da pasta do Google Drive antes de sincronizar.")
-    service = drive_service()
+    service = drive_service(await drive_credentials())
     try:
         tree = folder_tree(service, config["root_folder_id"])
         selected = selected_folder_ids(tree, config.get("selected_folder_ids") or [])
