@@ -43,9 +43,16 @@ function Categories() {
 
 export default function SettingsPage() {
   const [s, setS] = useState(null);
+  const [driveOAuth, setDriveOAuth] = useState(null);
+  const [driveOAuthBusy, setDriveOAuthBusy] = useState(false);
+  const [googleClientId, setGoogleClientId] = useState("");
+  const [googleClientSecret, setGoogleClientSecret] = useState("");
+  const [googleSecretSet, setGoogleSecretSet] = useState(false);
   const load = useCallback(() => api.get("/admin/settings").then((r) => setS(r.data)), []);
   useEffect(() => {
     load();
+    api.get("/admin/music/drive/oauth/status").then((r) => setDriveOAuth(r.data)).catch(() => setDriveOAuth(null));
+    api.get("/admin/music/drive/oauth/config").then((r) => { setGoogleClientId(r.data.client_id || ""); setGoogleSecretSet(!!r.data.client_secret_set); }).catch(() => {});
   }, [load]);
   if (!s) return <Loading />;
   const set = (k) => (e) => setS({ ...s, [k]: e?.target ? e.target.value : e });
@@ -59,6 +66,29 @@ export default function SettingsPage() {
     } catch (e) {
       toast.error(errMsg(e));
     }
+  };
+  const saveGoogleOAuth = async () => {
+    setDriveOAuthBusy(true);
+    try {
+      await api.put("/admin/music/drive/oauth/config", { client_id: googleClientId, client_secret: googleClientSecret });
+      setGoogleClientSecret("");
+      setGoogleSecretSet(!!googleClientSecret || googleSecretSet);
+      const { data } = await api.get("/admin/music/drive/oauth/status");
+      setDriveOAuth(data);
+      toast.success("Credenciais OAuth do Google salvas com criptografia.");
+    } catch (e) { toast.error(errMsg(e)); }
+    finally { setDriveOAuthBusy(false); }
+  };
+  const connectDrive = async () => {
+    setDriveOAuthBusy(true);
+    try { const { data } = await api.get("/admin/music/drive/oauth/start"); window.location.assign(data.authorization_url); }
+    catch (e) { toast.error(errMsg(e)); setDriveOAuthBusy(false); }
+  };
+  const disconnectDrive = async () => {
+    setDriveOAuthBusy(true);
+    try { await api.post("/admin/music/drive/oauth/disconnect"); const { data } = await api.get("/admin/music/drive/oauth/status"); setDriveOAuth(data); toast.success("Conta Google desconectada."); }
+    catch (e) { toast.error(errMsg(e)); }
+    finally { setDriveOAuthBusy(false); }
   };
   const testMp = async () => {
     try {
@@ -91,6 +121,24 @@ export default function SettingsPage() {
             {secret("mp_webhook_secret", "Assinatura secreta do Webhook", "settings-mp-webhook-secret")}
             <Field label="URL do Webhook (cadastre no painel Mercado Pago: Suas integrações > Webhooks)" hint="Eventos: Planos e assinaturas (subscription_preapproval, subscription_authorized_payment) e Pagamentos."><Input readOnly value={s.webhook_url} data-testid="settings-webhook-url" onFocus={(e) => e.target.select()} /></Field>
             <Button variant="secondary" onClick={testMp} data-testid="settings-test-mp-btn">Testar conexão</Button>
+          </div>
+        </Panel>
+        <Panel title="Google Drive — conexão OAuth" testid="settings-google-drive">
+          <div className="space-y-4">
+            <p className="text-sm text-slate-500">Configure as credenciais OAuth do Google Cloud, salve e conecte a conta que contém as músicas das rádios.</p>
+            <Field label="Google OAuth Client ID"><Input data-testid="settings-google-client-id" value={googleClientId} onChange={(e) => setGoogleClientId(e.target.value)} placeholder="ID do cliente OAuth" /></Field>
+            <Field label="Google OAuth Client Secret" hint={googleSecretSet ? "Segredo cadastrado e criptografado. Preencha apenas para substituir." : "Ainda não configurado."}><Input data-testid="settings-google-client-secret" type="password" autoComplete="new-password" value={googleClientSecret} onChange={(e) => setGoogleClientSecret(e.target.value)} placeholder={googleSecretSet ? "••••••••••••" : "Client Secret"} /></Field>
+            <Button variant="secondary" disabled={driveOAuthBusy || !googleClientId.trim()} onClick={saveGoogleOAuth} data-testid="settings-google-save">Salvar credenciais Google</Button>
+            <div className="rounded-lg border border-border p-3 text-sm">
+              <div className="font-medium">{driveOAuth?.connected ? "Conta Google conectada" : "Conta Google não conectada"}</div>
+              {driveOAuth?.email && <div className="text-slate-500 mt-1">{driveOAuth.email}</div>}
+              {!driveOAuth?.configured && <div className="text-amber-600 mt-1">Cadastre Client ID e Client Secret.</div>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button variant="secondary" disabled={driveOAuthBusy || !driveOAuth?.configured} onClick={connectDrive} data-testid="settings-google-connect">Conectar Google Drive</Button>
+              {driveOAuth?.connected && <Button variant="outline" disabled={driveOAuthBusy} onClick={disconnectDrive} data-testid="settings-google-disconnect">Desconectar conta</Button>}
+            </div>
+            <p className="text-xs text-slate-500">URI de redirecionamento: /api/admin/music/drive/oauth/callback no domínio público da aplicação.</p>
           </div>
         </Panel>
         <Panel title="Voz e geração de áudio">
