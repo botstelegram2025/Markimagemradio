@@ -14,7 +14,7 @@ from googleapiclient.http import MediaIoBaseDownload
 from mutagen.mp3 import MP3
 from mutagen.id3 import ID3
 
-from core import db, new_id, now_iso, store_file, require_roles, ROLE_SUPER, audit, get_settings, encrypt_secret, decrypt_secret
+from core import db, new_id, now_iso, store_file, require_roles, ROLE_SUPER, audit, _fernet
 
 router = APIRouter()
 superadmin = require_roles(ROLE_SUPER)
@@ -39,10 +39,43 @@ def oauth_redirect_uri():
     return f"{frontend}/api/admin/music/drive/oauth/callback"
 
 
+async def drive_oauth_settings():
+    doc = await db.system_settings.find_one({"key": "general"}, {"_id": 0}) or {}
+    values = doc.get("values", {})
+    encrypted = values.get("google_oauth_client_secret") or ""
+    try:
+        client_secret = _fernet.decrypt(encrypted.encode()).decode() if encrypted else ""
+    except Exception:
+        client_secret = ""
+    return (values.get("google_oauth_client_id") or "").strip(), client_secret
+
+
+@router.get("/admin/music/drive/oauth/config")
+async def get_drive_oauth_config(user=Depends(superadmin)):
+    client_id, client_secret = await drive_oauth_settings()
+    return {"client_id": client_id, "client_secret_set": bool(client_secret)}
+
+
+@router.put("/admin/music/drive/oauth/config")
+async def save_drive_oauth_config(body: dict, user=Depends(superadmin)):
+    client_id = str(body.get("client_id") or "").strip()
+    client_secret = str(body.get("client_secret") or "").strip()
+    if client_id and not client_id.endswith(".apps.googleusercontent.com"):
+        raise HTTPException(400, "Client ID do Google inválido.")
+    doc = await db.system_settings.find_one({"key": "general"}, {"_id": 0}) or {"values": {}}
+    values = doc.get("values", {})
+    values["google_oauth_client_id"] = client_id
+    if client_secret:
+        values["google_oauth_client_secret"] = _fernet.encrypt(client_secret.encode()).decode()
+    elif not client_id:
+        values["google_oauth_client_secret"] = ""
+    await db.system_settings.update_one({"key": "general"}, {"$set": {"values": values, "updated_at": now_iso()}}, upsert=True)
+    await audit(user, "google_drive_oauth_config_update", "system_settings", "google_drive_oauth", {})
+    return {"client_id": client_id, "client_secret_set": bool(values.get("google_oauth_client_secret"))}
+
+
 async def drive_credentials():
-    settings = await get_settings(secrets=True)
-    client_id = (settings.get("google_oauth_client_id") or "").strip()
-    client_secret = (settings.get("google_oauth_client_secret") or "").strip()
+    client_id, client_secret = await drive_oauth_settings()
     if not client_id or not client_secret:
         raise HTTPException(503, "Configure o Client ID e o Client Secret do Google nas Configurações.")
     connection = await db.radio_drive_oauth.find_one({"key": "global"}, {"_id": 0}) or {}
@@ -75,10 +108,10 @@ def drive_service(credentials=None):
 
 @router.get("/admin/music/drive/oauth/status")
 async def drive_oauth_status(user=Depends(superadmin)):
-    settings = await get_settings()
+    client_id, client_secret = await drive_oauth_settings()
     connection = await db.radio_drive_oauth.find_one({"key": "global"}, {"_id": 0}) or {}
     return {
-        "configured": bool(settings.get("google_oauth_client_id") and settings.get("google_oauth_client_secret")),
+        "configured": bool(client_id and client_secret),
         "connected": bool(connection.get("token_encrypted")),
         "email": connection.get("email") or "",
         "connected_at": connection.get("connected_at"),
@@ -87,9 +120,7 @@ async def drive_oauth_status(user=Depends(superadmin)):
 
 @router.get("/admin/music/drive/oauth/start")
 async def drive_oauth_start(user=Depends(superadmin)):
-    settings = await get_settings(secrets=True)
-    client_id = (settings.get("google_oauth_client_id") or "").strip()
-    client_secret = (settings.get("google_oauth_client_secret") or "").strip()
+    client_id, client_secret = await drive_oauth_settings()
     if not client_id or not client_secret:
         raise HTTPException(400, "Cadastre o Client ID e o Client Secret nas Configurações.")
     client_config = {"web": {
@@ -126,10 +157,10 @@ async def drive_oauth_callback(request: Request, code: str = "", state: str = ""
     except (KeyError, TypeError, ValueError):
         raise HTTPException(400, "Estado OAuth inválido. Inicie a conexão novamente.")
     await db.radio_drive_oauth_states.delete_one({"state": state})
-    settings = await get_settings(secrets=True)
+    client_id, client_secret = await drive_oauth_settings()
     client_config = {"web": {
-        "client_id": settings.get("google_oauth_client_id", ""),
-        "client_secret": settings.get("google_oauth_client_secret", ""),
+        "client_id": client_id,
+        "client_secret": client_secret,
         "auth_uri": "https://accounts.google.com/o/oauth2/auth",
         "token_uri": "https://oauth2.googleapis.com/token",
         "redirect_uris": [oauth_redirect_uri()],
