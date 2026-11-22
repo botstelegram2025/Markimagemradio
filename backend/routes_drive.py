@@ -143,7 +143,7 @@ async def drive_oauth_start(user=Depends(superadmin)):
 async def drive_oauth_callback(request: Request, code: str = "", state: str = "", error: str = ""):
     frontend = os.environ.get("FRONTEND_URL", "").strip().rstrip("/")
     if error:
-        return RedirectResponse(f"{frontend}/admin/programming?drive_oauth=denied")
+        return RedirectResponse(f"{frontend}/admin/configuracoes?drive_oauth=denied")
     state_doc = await db.radio_drive_oauth_states.find_one({"state": state}, {"_id": 0})
     if not state_doc:
         raise HTTPException(400, "Estado OAuth inválido ou expirado. Inicie a conexão novamente.")
@@ -183,7 +183,7 @@ async def drive_oauth_callback(request: Request, code: str = "", state: str = ""
         }}, upsert=True)
     except Exception:
         raise HTTPException(400, "Não foi possível concluir a autorização do Google. Verifique o OAuth e tente novamente.")
-    return RedirectResponse(f"{frontend}/admin/programming?drive_oauth=connected")
+    return RedirectResponse(f"{frontend}/admin/configuracoes?drive_oauth=connected")
 
 
 @router.post("/admin/music/drive/oauth/disconnect")
