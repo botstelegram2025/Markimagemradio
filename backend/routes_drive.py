@@ -1,5 +1,5 @@
 import io
-import secrets
+import json
 import os
 import re
 from datetime import datetime, timezone
@@ -83,12 +83,12 @@ async def drive_credentials():
     if not token:
         raise HTTPException(503, "Conecte uma conta Google antes de acessar o Drive.")
     try:
-        info = json.loads(decrypt_secret(token))
+        info = json.loads(_fernet.decrypt(token.encode()).decode())
         credentials = Credentials.from_authorized_user_info(info, scopes=DRIVE_SCOPES)
         if credentials.expired and credentials.refresh_token:
             credentials.refresh(GoogleRequest())
             await db.radio_drive_oauth.update_one(
-                {"key": "global"}, {"$set": {"token_encrypted": encrypt_secret(credentials.to_json()),
+                {"key": "global"}, {"$set": {"token_encrypted": _fernet.encrypt(credentials.to_json().encode()).decode(),
                 "updated_at": now_iso()}}, upsert=True
             )
         if not credentials.valid:
