@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+REMOTE_DIR="${1:-}"
+SHA="${2:-}"
+APP="/opt/markimagemradio-novo/frontend"
+[[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA inválido" >&2; exit 2; }
+[[ "$REMOTE_DIR" == "/tmp/markimagemradio-frontend-$SHA" ]] || { echo "Diretório remoto inválido" >&2; exit 2; }
+ARCHIVE="$REMOTE_DIR/build.tar.gz"
+[[ -s "$ARCHIVE" && ! -L "$ARCHIVE" ]] || { echo "Pacote ausente ou inválido" >&2; exit 3; }
+[[ -d "$APP" && ! -L "$APP" ]] || { echo "Diretório do frontend inválido" >&2; exit 4; }
+exec 9>/run/lock/markimagemradio-frontend-deploy.lock
+flock -n 9 || { echo "Já existe publicação em andamento" >&2; exit 5; }
+TMP="$(mktemp -d "$APP/.frontend-deploy-$SHA.XXXXXX")"
+BACKUP="$APP/build.backup-$SHA"
+OLD="$APP/build.old-$SHA"
+cleanup(){ rm -rf -- "$TMP"; }
+trap cleanup EXIT
+[[ ! -e "$BACKUP" && ! -e "$OLD" ]] || { echo "Backup/rollback já existe para este SHA" >&2; exit 6; }
+# Reject traversal, absolute paths, links, and anything outside build/.
+while IFS= read -r entry; do
+  [[ "$entry" == build/* && "$entry" != *"/../"* && "$entry" != ../* && "$entry" != /* ]] || { echo "Caminho inválido no pacote: $entry" >&2; exit 7; }
+done < <(tar -tzf "$ARCHIVE")
+if tar -tvzf "$ARCHIVE" | grep -E '^[lh]' >/dev/null; then
+  echo "Links simbólicos ou hardlinks não são permitidos no pacote" >&2; exit 8
+fi
+tar -xzf "$ARCHIVE" -C "$TMP"
+[[ -s "$TMP/build/index.html" && -d "$TMP/build/static" ]] || { echo "Build incompleto" >&2; exit 9; }
+cp -a "$APP/build" "$BACKUP"
+mv "$TMP/build" "$APP/build.new-$SHA"
+mv "$APP/build" "$OLD"
+mv "$APP/build.new-$SHA" "$APP/build"
+if ! curl -fsS --max-time 10 http://127.0.0.1:3000/ -o "$TMP/check.html" || ! grep -q 'static/js/main' "$TMP/check.html"; then
+  rm -rf -- "$APP/build"
+  mv "$OLD" "$APP/build"
+  echo "Validação HTTP falhou; build anterior restaurado." >&2
+  exit 32
+fi
+rm -rf -- "$OLD" "$REMOTE_DIR"
+echo "Frontend publicado e HTTP validado. Backup preservado: $BACKUP"
