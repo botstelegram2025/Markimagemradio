@@ -118,6 +118,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
   const lastPresenceAt = useRef(0);
   const streamRetryTimerRef = useRef(null);
   const streamRetryAttemptsRef = useRef(0);
+  const streamRetryRef = useRef(null);
 
   useEffect(() => {
     if (continuousStream) {
@@ -149,6 +150,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
           }
         }, delay);
       };
+      streamRetryRef.current = scheduleStreamRetry;
       const onPlaying = () => {
         if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
         streamRetryTimerRef.current = null;
@@ -181,6 +183,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
         streamRetryTimerRef.current = null;
         streamRetryAttemptsRef.current = 0;
+        streamRetryRef.current = null;
         stream.removeEventListener("playing", onPlaying);
         stream.removeEventListener("waiting", onWaiting);
         stream.removeEventListener("stalled", onStalled);
@@ -995,7 +998,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
           });
         }
       } catch {
-        scheduleStreamRetry();
+        streamRetryRef.current?.();
       }
       return;
     }
