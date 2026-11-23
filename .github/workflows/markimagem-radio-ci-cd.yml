@@ -72,7 +72,7 @@ jobs:
         working-directory: frontend
         env:
           CI: "true"
-        run: yarn test --watchAll=false --runInBand --runTestsByPath src/context/audioTransition.test.js src/context/mobilePlayback.test.js src/pages/public/publicPlans.test.js src/components/notificationsData.test.js src/components/ApplicationErrorBoundary.test.jsx src/pages/admin/dashboardData.test.js src/lib/apiResponse.test.js src/lib/apiConfig.test.js
+        run: yarn test --watchAll=false --runInBand --runTestsByPath src/context/audioTransition.test.js src/context/mobilePlayback.test.js src/context/streamRecovery.test.js src/pages/public/publicPlans.test.js src/components/notificationsData.test.js src/components/ApplicationErrorBoundary.test.jsx src/pages/admin/dashboardData.test.js src/lib/apiResponse.test.js src/lib/apiConfig.test.js
 
       - name: Compilar frontend de produção
         working-directory: frontend
