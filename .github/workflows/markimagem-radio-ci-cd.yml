@@ -313,7 +313,7 @@ jobs:
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
           REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
-          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "bash -s -- '$REMOTE_DIR' '$GITHUB_SHA'" <<'REMOTE'
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$REMOTE_DIR' '$GITHUB_SHA'" <<'REMOTE'
           set -euo pipefail
           REMOTE_DIR="$1"
           SHA="$2"
