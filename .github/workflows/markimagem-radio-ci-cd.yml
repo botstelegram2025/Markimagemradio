@@ -290,7 +290,7 @@ jobs:
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
 
-      - name: Enviar somente os arquivos autorizados
+      - name: Enviar somente o frontend validado
         shell: bash
         env:
           SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
@@ -299,17 +299,11 @@ jobs:
         run: |
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
-          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
+          REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
           ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "install -d -m 700 '$REMOTE_DIR'"
-          scp -P "$PORT" \
-            release/RadioContext.jsx \
-            release/audioTransition.js \
-            release/routes_admin.py \
-            release/routes_radio.py \
-            release/build.tar.gz \
-            "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          scp -P "$PORT" release/build.tar.gz "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
-      - name: Executar publicação com backup e rollback
+      - name: Publicar frontend com backup e rollback automático
         shell: bash
         env:
           SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
@@ -318,6 +312,37 @@ jobs:
         run: |
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
-          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
-          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" \
-            "sudo -n /usr/local/sbin/markimagemradio-deploy '$REMOTE_DIR' '$GITHUB_SHA'"
+          REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "bash -s -- '$REMOTE_DIR' '$GITHUB_SHA'" <<'REMOTE'
+          set -euo pipefail
+          REMOTE_DIR="$1"
+          SHA="$2"
+          APP="/opt/markimagemradio-novo/frontend"
+          STAGE="$APP/.build-restore-$SHA"
+          BACKUP="$APP/build.backup-$SHA"
+          OLD="$APP/build.old-$SHA"
+
+          test -s "$REMOTE_DIR/build.tar.gz"
+          mkdir -p "$STAGE"
+          tar -xzf "$REMOTE_DIR/build.tar.gz" -C "$STAGE"
+          test -s "$STAGE/build/index.html"
+          test -d "$STAGE/build/static"
+          test ! -e "$BACKUP"
+          test ! -e "$OLD"
+
+          cp -a "$APP/build" "$BACKUP"
+          mv "$STAGE/build" "$APP/build.new-$SHA"
+          mv "$APP/build" "$OLD"
+          mv "$APP/build.new-$SHA" "$APP/build"
+
+          if ! curl -fsS --max-time 10 http://127.0.0.1:3000/ -o /tmp/markimagemradio-frontend-check.html ||
+             ! grep -q 'static/js/main' /tmp/markimagemradio-frontend-check.html; then
+            rm -rf "$APP/build"
+            mv "$OLD" "$APP/build"
+            echo "Falha na validação; frontend anterior restaurado."
+            exit 32
+          fi
+
+          rm -rf "$OLD" "$STAGE" "$REMOTE_DIR"
+          echo "Frontend publicado e HTTP validado. Backup preservado em $BACKUP"
+          REMOTE
