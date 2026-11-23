@@ -116,61 +116,132 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
   const wantPlay = useRef(false);
   const retries = useRef(0);
   const lastPresenceAt = useRef(0);
-  const streamRetryTimerRef = useRef(null);
 
   useEffect(() => {
     if (continuousStream) {
       // Public and authenticated clients keep one fixed source and receive
       // exactly the same server-side program timeline for this business.
       const stream = new Audio();
-      stream.preload = "none";
-      stream.crossOrigin = publicToken ? "anonymous" : "use-credentials";
-      stream.src = mediaUrl(publicToken
+      const streamUrl = mediaUrl(publicToken
         ? `/api/public/radio/${encodeURIComponent(publicToken)}/live`
         : "/api/radio/live");
+      stream.preload = "auto";
+      stream.crossOrigin = publicToken ? "anonymous" : "use-credentials";
+      stream.src = streamUrl;
       audio.current = stream;
 
+      const RETRY_BASE_MS = 1000;
+      const RETRY_MAX_MS = 15000;
+      const STALL_TIMEOUT_MS = 18000;
+      let retryAttempts = 0;
+      let retryTimer = null;
+      let stallTimer = null;
+      let disposed = false;
+
+      const clearRetryTimer = () => {
+        if (retryTimer !== null) window.clearTimeout(retryTimer);
+        retryTimer = null;
+      };
+      const clearStallTimer = () => {
+        if (stallTimer !== null) window.clearTimeout(stallTimer);
+        stallTimer = null;
+      };
+      const scheduleReconnect = (reason = "Conexão interrompida") => {
+        if (!wantPlay.current || disposed || retryTimer !== null) return;
+        clearStallTimer();
+        setPlaying(false);
+        setConn("reconnecting");
+        setError(`${reason}. Tentando reconectar à transmissão…`);
+        const delay = Math.min(
+          RETRY_MAX_MS,
+          RETRY_BASE_MS * (2 ** Math.min(retryAttempts, 4))
+        );
+        retryAttempts += 1;
+        retryTimer = window.setTimeout(async () => {
+          retryTimer = null;
+          if (!wantPlay.current || disposed) return;
+          try {
+            stream.pause();
+            stream.src = streamUrl;
+            stream.load();
+            await stream.play();
+          } catch {
+            scheduleReconnect("Não foi possível restabelecer a conexão");
+          }
+        }, delay);
+      };
+      const armStallWatchdog = () => {
+        clearStallTimer();
+        stallTimer = window.setTimeout(() => {
+          stallTimer = null;
+          if (wantPlay.current && !disposed && !stream.paused) {
+            scheduleReconnect("A transmissão ficou sem receber áudio");
+          }
+        }, STALL_TIMEOUT_MS);
+      };
+
       const onPlaying = () => {
+        clearRetryTimer();
+        clearStallTimer();
+        retryAttempts = 0;
         setConn("live");
         setPlaying(true);
         setError("");
       };
       const onWaiting = () => {
         setConn("buffering");
+        armStallWatchdog();
+      };
+      const onStalled = () => {
+        if (wantPlay.current) armStallWatchdog();
       };
       const onPause = () => {
         if (!wantPlay.current) {
+          clearRetryTimer();
+          clearStallTimer();
           setPlaying(false);
           setConn("idle");
         }
       };
       const onError = () => {
-        if (!wantPlay.current) return;
-        setPlaying(false);
-        setConn("reconnecting");
-        setError("Conexão interrompida. Reconectando à transmissão…");
-        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
-        streamRetryTimerRef.current = window.setTimeout(() => {
-          if (!wantPlay.current) return;
-          stream.load();
-          stream.play().catch(() => {
-            setConn("reconnecting");
-          });
-        }, 1000);
+        scheduleReconnect();
+      };
+      const onEnded = () => {
+        // A fila individual do servidor pode terminar quando um cliente
+        // fica muito lento; reconnect only this listener to the shared stream.
+        scheduleReconnect("A conexão com a transmissão foi encerrada");
+      };
+      const onOffline = () => {
+        if (wantPlay.current) {
+          setConn("reconnecting");
+          setError("Sem conexão com a internet. Aguardando o retorno da rede…");
+        }
+      };
+      const onOnline = () => {
+        if (wantPlay.current) scheduleReconnect("Conexão com a internet restabelecida");
       };
 
       stream.addEventListener("playing", onPlaying);
       stream.addEventListener("waiting", onWaiting);
+      stream.addEventListener("stalled", onStalled);
       stream.addEventListener("pause", onPause);
       stream.addEventListener("error", onError);
+      stream.addEventListener("ended", onEnded);
+      window.addEventListener("offline", onOffline);
+      window.addEventListener("online", onOnline);
 
       return () => {
-        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
-        streamRetryTimerRef.current = null;
+        disposed = true;
+        clearRetryTimer();
+        clearStallTimer();
         stream.removeEventListener("playing", onPlaying);
         stream.removeEventListener("waiting", onWaiting);
+        stream.removeEventListener("stalled", onStalled);
         stream.removeEventListener("pause", onPause);
         stream.removeEventListener("error", onError);
+        stream.removeEventListener("ended", onEnded);
+        window.removeEventListener("offline", onOffline);
+        window.removeEventListener("online", onOnline);
         stream.pause();
         stream.removeAttribute("src");
         stream.load();
