@@ -213,7 +213,9 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         }
       };
       const onOnline = () => {
-        if (wantPlay.current) scheduleReconnect("Conexão com a internet restabelecida");
+        if (wantPlay.current && (stream.paused || stream.readyState < 2)) {
+          scheduleReconnect("Conexão com a internet restabelecida");
+        }
       };
 
       stream.addEventListener("playing", onPlaying);
