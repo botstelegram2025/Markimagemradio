@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useRef, useState, useCallback } from "react";
 import { api, errMsg, mediaUrl } from "@/lib/api";
+import { getStreamRetryDelay, STREAM_STALL_TIMEOUT_MS } from "./streamRecovery";
 import {
   BACKGROUND_FADE_IN_MS,
   getAudioCrossfadeProgress,
@@ -125,14 +126,11 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       const streamUrl = mediaUrl(publicToken
         ? `/api/public/radio/${encodeURIComponent(publicToken)}/live`
         : "/api/radio/live");
-      stream.preload = "auto";
+      stream.preload = "none";
       stream.crossOrigin = publicToken ? "anonymous" : "use-credentials";
       stream.src = streamUrl;
       audio.current = stream;
 
-      const RETRY_BASE_MS = 1000;
-      const RETRY_MAX_MS = 15000;
-      const STALL_TIMEOUT_MS = 18000;
       let retryAttempts = 0;
       let retryTimer = null;
       let stallTimer = null;
@@ -152,10 +150,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         setPlaying(false);
         setConn("reconnecting");
         setError(`${reason}. Tentando reconectar à transmissão…`);
-        const delay = Math.min(
-          RETRY_MAX_MS,
-          RETRY_BASE_MS * (2 ** Math.min(retryAttempts, 4))
-        );
+        const delay = getStreamRetryDelay(retryAttempts);
         retryAttempts += 1;
         retryTimer = window.setTimeout(async () => {
           retryTimer = null;
@@ -177,7 +172,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
           if (wantPlay.current && !disposed && !stream.paused) {
             scheduleReconnect("A transmissão ficou sem receber áudio");
           }
-        }, STALL_TIMEOUT_MS);
+        }, STREAM_STALL_TIMEOUT_MS);
       };
 
       const onPlaying = () => {
@@ -208,7 +203,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       };
       const onEnded = () => {
         // A fila individual do servidor pode terminar quando um cliente
-        // fica muito lento; reconnect only this listener to the shared stream.
+        // fica muito lento; somente este ouvinte reconecta ao fluxo compartilhado.
         scheduleReconnect("A conexão com a transmissão foi encerrada");
       };
       const onOffline = () => {
