@@ -35,6 +35,8 @@ jobs:
           bash -n scripts/bootstrap-github-deploy.sh
           bash -n scripts/update-github-deploy-executor.sh
           bash -n scripts/deploy-production-audio.sh
+          bash -n scripts/markimagemradio-frontend-deploy
+          bash -n scripts/install-markimagemradio-frontend-deploy.sh
 
       - name: Preparar Python
         uses: actions/setup-python@v5
@@ -151,35 +153,17 @@ jobs:
               exit 11
             fi
 
-            echo "[2/5] Verificando executor restrito..."
-            if test -x /usr/local/sbin/markimagemradio-deploy; then
-              echo "OK: executor existe e é executável."
+            echo "[2/5] Verificando executor exclusivo do frontend..."
+            if test -x /usr/local/sbin/markimagemradio-frontend-deploy; then
+              echo "OK: executor exclusivo do frontend instalado."
             else
-              echo "FALHA: /usr/local/sbin/markimagemradio-deploy ausente ou sem permissão de execução."
+              echo "FALHA: instale scripts/install-markimagemradio-frontend-deploy.sh como root."
               exit 12
             fi
-            if grep -Fq "DEPLOY_EXECUTOR_VERSION=\"public-radio-backend-20261112b\"" /usr/local/sbin/markimagemradio-deploy; then
-              echo "OK: marcador de versão do executor encontrado."
+            if sudo -n -l /usr/local/sbin/markimagemradio-frontend-deploy /tmp/markimagemradio-frontend-preflight 0000000000000000000000000000000000000000; then
+              echo "OK: sudo permite invocar somente o executor do frontend."
             else
-              echo "FALHA: marcador de versão do executor ausente."
-              exit 17
-            fi
-            EXPECTED_EXECUTOR_BLOB="8194138b5a42bac339c8fc1677a9c66cd039f68c"
-            ACTUAL_EXECUTOR_BLOB="$(git -C /opt/markimagemradio-novo hash-object /usr/local/sbin/markimagemradio-deploy)"
-            echo "Executor instalado: $ACTUAL_EXECUTOR_BLOB"
-            echo "Executor aprovado:   $EXPECTED_EXECUTOR_BLOB"
-            if test "$ACTUAL_EXECUTOR_BLOB" = "$EXPECTED_EXECUTOR_BLOB"; then
-              echo "OK: executor instalado é idêntico ao script aprovado na main."
-            else
-              echo "FALHA: executor instalado está desatualizado; não é seguro autorizar publicação."
-              exit 21
-            fi
-
-            echo "[3/5] Verificando autorização sudo sem executar publicação..."
-            if sudo -n -l /usr/local/sbin/markimagemradio-deploy /tmp/markimagemradio-deploy-preflight 0000000000000000000000000000000000000000; then
-              echo "OK: sudo permite invocar somente o executor configurado."
-            else
-              echo "FALHA: regra sudoers do usuário de deploy ausente ou incorreta."
+              echo "FALHA: regra sudoers do executor frontend ausente."
               exit 13
             fi
 
@@ -313,36 +297,4 @@ jobs:
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
           REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
-          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "sudo -n bash -s -- '$REMOTE_DIR' '$GITHUB_SHA'" <<'REMOTE'
-          set -euo pipefail
-          REMOTE_DIR="$1"
-          SHA="$2"
-          APP="/opt/markimagemradio-novo/frontend"
-          STAGE="$APP/.build-restore-$SHA"
-          BACKUP="$APP/build.backup-$SHA"
-          OLD="$APP/build.old-$SHA"
-
-          test -s "$REMOTE_DIR/build.tar.gz"
-          mkdir -p "$STAGE"
-          tar -xzf "$REMOTE_DIR/build.tar.gz" -C "$STAGE"
-          test -s "$STAGE/build/index.html"
-          test -d "$STAGE/build/static"
-          test ! -e "$BACKUP"
-          test ! -e "$OLD"
-
-          cp -a "$APP/build" "$BACKUP"
-          mv "$STAGE/build" "$APP/build.new-$SHA"
-          mv "$APP/build" "$OLD"
-          mv "$APP/build.new-$SHA" "$APP/build"
-
-          if ! curl -fsS --max-time 10 http://127.0.0.1:3000/ -o /tmp/markimagemradio-frontend-check.html ||
-             ! grep -q 'static/js/main' /tmp/markimagemradio-frontend-check.html; then
-            rm -rf "$APP/build"
-            mv "$OLD" "$APP/build"
-            echo "Falha na validação; frontend anterior restaurado."
-            exit 32
-          fi
-
-          rm -rf "$OLD" "$STAGE" "$REMOTE_DIR"
-          echo "Frontend publicado e HTTP validado. Backup preservado em $BACKUP"
-          REMOTE
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "sudo -n /usr/local/sbin/markimagemradio-frontend-deploy '$REMOTE_DIR' '$GITHUB_SHA'"
