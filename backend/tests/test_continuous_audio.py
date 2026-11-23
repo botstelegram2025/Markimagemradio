@@ -6,6 +6,8 @@ from continuous_audio import (
     PCM_FRAME_BYTES,
     SAMPLE_RATE,
     SAMPLE_WIDTH_BYTES,
+    MP3_BITRATE,
+    MP3_OUTPUT_READ_BYTES,
     music_pcm_filters,
     advertisement_pcm_filters,
 )
@@ -34,6 +36,10 @@ class ContinuousAudioPolicyTests(unittest.TestCase):
         self.assertEqual(music_pcm_filters("invalid"), (None, None))
         self.assertEqual(music_pcm_filters(0), (None, None))
         self.assertEqual(music_pcm_filters(-5), (None, None))
+
+    def test_stream_uses_efficient_bitrate_and_small_first_audio_packet(self):
+        self.assertEqual(MP3_BITRATE, "96k")
+        self.assertEqual(MP3_OUTPUT_READ_BYTES, 4096)
 
     def test_station_pcm_format_is_fixed_and_frame_aligned(self):
         self.assertEqual(SAMPLE_RATE, 48_000)

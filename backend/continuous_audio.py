@@ -14,7 +14,8 @@ SAMPLE_WIDTH_BYTES = 2
 PCM_BYTES_PER_SECOND = SAMPLE_RATE * CHANNELS * SAMPLE_WIDTH_BYTES
 PCM_FRAME_SECONDS = 0.02
 PCM_FRAME_BYTES = int(PCM_BYTES_PER_SECOND * PCM_FRAME_SECONDS)
-MP3_BITRATE = "128k"
+MP3_BITRATE = "96k"
+MP3_OUTPUT_READ_BYTES = 4 * 1024
 AD_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.0:LRA=11"
 
 
@@ -118,7 +119,7 @@ class ContinuousMP3Encoder:
     async def _read_encoded_audio(self):
         try:
             while True:
-                chunk = await self.process.stdout.read(16 * 1024)
+                chunk = await self.process.stdout.read(MP3_OUTPUT_READ_BYTES)
                 if not chunk:
                     break
                 self.broadcast(chunk)

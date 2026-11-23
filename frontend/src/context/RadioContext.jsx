@@ -117,6 +117,8 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
   const retries = useRef(0);
   const lastPresenceAt = useRef(0);
   const streamRetryTimerRef = useRef(null);
+  const streamRetryAttemptsRef = useRef(0);
+  const streamRetryRef = useRef(null);
 
   useEffect(() => {
     if (continuousStream) {
@@ -130,7 +132,29 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
         : "/api/radio/live");
       audio.current = stream;
 
+      const scheduleStreamRetry = () => {
+        if (!wantPlay.current || streamRetryTimerRef.current) return;
+        streamRetryAttemptsRef.current += 1;
+        const delay = Math.min(15000, 1000 * (2 ** Math.min(streamRetryAttemptsRef.current - 1, 4)));
+        setPlaying(false);
+        setConn("reconnecting");
+        setError("Conexão instável. Tentando restabelecer a transmissão…");
+        streamRetryTimerRef.current = window.setTimeout(() => {
+          streamRetryTimerRef.current = null;
+          if (!wantPlay.current) return;
+          try {
+            stream.load();
+            stream.play().catch(scheduleStreamRetry);
+          } catch {
+            scheduleStreamRetry();
+          }
+        }, delay);
+      };
+      streamRetryRef.current = scheduleStreamRetry;
       const onPlaying = () => {
+        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
+        streamRetryTimerRef.current = null;
+        streamRetryAttemptsRef.current = 0;
         setConn("live");
         setPlaying(true);
         setError("");
@@ -138,37 +162,31 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       const onWaiting = () => {
         setConn("buffering");
       };
+      const onStalled = () => {
+        if (wantPlay.current) scheduleStreamRetry();
+      };
       const onPause = () => {
         if (!wantPlay.current) {
           setPlaying(false);
           setConn("idle");
         }
       };
-      const onError = () => {
-        if (!wantPlay.current) return;
-        setPlaying(false);
-        setConn("reconnecting");
-        setError("Conexão interrompida. Reconectando à transmissão…");
-        if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
-        streamRetryTimerRef.current = window.setTimeout(() => {
-          if (!wantPlay.current) return;
-          stream.load();
-          stream.play().catch(() => {
-            setConn("reconnecting");
-          });
-        }, 1000);
-      };
+      const onError = () => scheduleStreamRetry();
 
       stream.addEventListener("playing", onPlaying);
       stream.addEventListener("waiting", onWaiting);
+      stream.addEventListener("stalled", onStalled);
       stream.addEventListener("pause", onPause);
       stream.addEventListener("error", onError);
 
       return () => {
         if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
         streamRetryTimerRef.current = null;
+        streamRetryAttemptsRef.current = 0;
+        streamRetryRef.current = null;
         stream.removeEventListener("playing", onPlaying);
         stream.removeEventListener("waiting", onWaiting);
+        stream.removeEventListener("stalled", onStalled);
         stream.removeEventListener("pause", onPause);
         stream.removeEventListener("error", onError);
         stream.pause();
@@ -980,9 +998,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
           });
         }
       } catch {
-        setConn("error");
-        setPlaying(false);
-        setError("Não foi possível iniciar a transmissão. Verifique sua conexão e tente novamente.");
+        streamRetryRef.current?.();
       }
       return;
     }
