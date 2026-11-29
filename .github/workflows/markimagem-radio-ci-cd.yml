@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - recovery/producao-estavel-a1df61a
   push:
     branches:
       - main
@@ -54,6 +55,7 @@ jobs:
           python -m unittest discover -s tests -p "test_video_audio.py" -v
           python -m unittest discover -s tests -p "test_background_music_policy.py" -v
           python -m unittest discover -s tests -p "test_public_radio_stream.py" -v
+          python -m unittest discover -s tests -p "test_audio_conversion.py" -v
           python -m unittest discover -s tests -p "test_continuous_audio.py" -v
 
       - name: Preparar Node.js
