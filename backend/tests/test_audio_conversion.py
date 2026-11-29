@@ -31,20 +31,22 @@ class AudioConversionTests(unittest.TestCase):
         self.assertEqual(result["duration"], 12.0)
 
     def test_m4a_uses_seekable_temp_files_and_preserves_metadata(self):
-        mp4 = SimpleNamespace(tags={"\\xa9nam": ["Title"], "\\xa9ART": ["Artist"], "\\xa9gen": ["Pop"]})
+        mp4 = SimpleNamespace(tags={"\xa9nam": ["Title"], "\xa9ART": ["Artist"], "\xa9gen": ["Pop"]})
 
         def fake_run(command, **kwargs):
             if command[0] == "/usr/bin/ffprobe":
-                return subprocess.CompletedProcess(command, 0, "12.0\\n", b"")
+                return subprocess.CompletedProcess(command, 0, "12.0\n", b"")
             self.assertNotIn("pipe:0", command)
             self.assertNotIn("pipe:1", command)
             Path(command[-1]).write_bytes(b"converted-mp3")
             return subprocess.CompletedProcess(command, 0, b"", b"")
 
-        with patch.object(conversion, "MP4", return_value=mp4), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \\
-             patch.object(conversion.subprocess, "run", side_effect=fake_run), \\
-             patch.object(conversion, "MP3", return_value=SimpleNamespace(info=SimpleNamespace(length=12.0))):
+        with (
+            patch.object(conversion, "MP4", return_value=mp4),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"),
+            patch.object(conversion.subprocess, "run", side_effect=fake_run),
+            patch.object(conversion, "MP3", return_value=SimpleNamespace(info=SimpleNamespace(length=12.0))),
+        ):
             result = conversion.normalize_audio(b"m4a-payload", "track.m4a")
 
         self.assertEqual(result["data"], b"converted-mp3")
@@ -54,14 +56,18 @@ class AudioConversionTests(unittest.TestCase):
         self.assertEqual(result["genre"], "Pop")
 
     def test_missing_ffmpeg_is_reported(self):
-        with patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: None if name == "ffmpeg" else "/usr/bin/ffprobe"):
+        with (
+            patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: None if name == "ffmpeg" else "/usr/bin/ffprobe"),
+        ):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "FFmpeg"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
 
     def test_missing_ffprobe_is_reported(self):
-        with patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None):
+        with (
+            patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None),
+        ):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "FFprobe"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
 
@@ -75,9 +81,11 @@ class AudioConversionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, "12.0", b"")
             return subprocess.CompletedProcess(command, 1, b"", b"conversion failed")
 
-        with patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \\
-             patch.object(conversion.subprocess, "run", side_effect=fake_run):
+        with (
+            patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"),
+            patch.object(conversion.subprocess, "run", side_effect=fake_run),
+        ):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "Falha ao converter"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
 
@@ -85,9 +93,11 @@ class AudioConversionTests(unittest.TestCase):
         def fake_run(command, **kwargs):
             return subprocess.CompletedProcess(command, 0, "2.0", b"")
 
-        with patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \\
-             patch.object(conversion.subprocess, "run", side_effect=fake_run):
+        with (
+            patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"),
+            patch.object(conversion.subprocess, "run", side_effect=fake_run),
+        ):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "5 segundos"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
 
@@ -97,9 +107,11 @@ class AudioConversionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, "12.0", b"")
             raise subprocess.TimeoutExpired("ffmpeg", 180)
 
-        with patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})), \\
-             patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"), \\
-             patch.object(conversion.subprocess, "run", side_effect=fake_run):
+        with (
+            patch.object(conversion, "MP4", return_value=SimpleNamespace(tags={})),
+            patch.object(conversion.shutil, "which", side_effect=lambda name: f"/usr/bin/{name}"),
+            patch.object(conversion.subprocess, "run", side_effect=fake_run),
+        ):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "Tempo limite"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
 
@@ -116,8 +128,10 @@ class AudioConversionTests(unittest.TestCase):
             self.assertEqual(generated.returncode, 0, generated.stderr.decode(errors="replace"))
             mp4 = SimpleNamespace(info=SimpleNamespace(length=0.0), tags={})
 
-            with patch.object(conversion, "MP4", return_value=mp4), \\
-                 patch.object(conversion, "MP3", return_value=SimpleNamespace(info=SimpleNamespace(length=6.5))):
+            with (
+                patch.object(conversion, "MP4", return_value=mp4),
+                patch.object(conversion, "MP3", return_value=SimpleNamespace(info=SimpleNamespace(length=6.5))),
+            ):
                 result = conversion.normalize_audio(source.read_bytes(), "generated.m4a")
 
             self.assertTrue(result["converted"])
