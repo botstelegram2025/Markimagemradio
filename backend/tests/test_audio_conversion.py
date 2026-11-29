@@ -22,6 +22,15 @@ import audio_conversion as conversion
 
 
 class AudioConversionTests(unittest.TestCase):
+    def test_adaptive_bitrate_selects_highest_rate_that_fits(self):
+        # 30 minutes fits at 160 kbps with the 10% safety margin, not 192 kbps.
+        self.assertEqual(conversion._select_output_bitrate(30 * 60), 160)
+        self.assertEqual(conversion._select_output_bitrate(60 * 60), 96)
+
+    def test_audio_too_long_for_minimum_bitrate_is_rejected(self):
+        with self.assertRaisesRegex(conversion.AudioNormalizationError, "qualidade mínima de 96 kbps"):
+            conversion._select_output_bitrate(2 * 60 * 60)
+
     def test_mp3_is_validated_and_passed_through(self):
         payload = b"mp3-payload"
         with patch.object(conversion, "MP3", return_value=SimpleNamespace(info=SimpleNamespace(length=12.0))):
@@ -38,6 +47,7 @@ class AudioConversionTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, "12.0\n", b"")
             self.assertNotIn("pipe:0", command)
             self.assertNotIn("pipe:1", command)
+            self.assertEqual(command[command.index("-b:a") + 1], "192k")
             Path(command[-1]).write_bytes(b"converted-mp3")
             return subprocess.CompletedProcess(command, 0, b"", b"")
 
