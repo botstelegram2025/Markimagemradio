@@ -4,8 +4,8 @@ set -Eeuo pipefail
 # Atualiza apenas o executor privilegiado do deploy; preserva chaves e secrets.
 APP="/opt/markimagemradio-novo"
 GIT_DEPLOY_KEY="/root/.ssh/markimagemradio_deploy"
-EXPECTED_DEPLOY_SCRIPT_BLOB="810ff2ae7c22f2dc2dd852e10451ab555ef5b957"
-EXPECTED_EXECUTOR_VERSION='DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112c"'
+EXPECTED_DEPLOY_SCRIPT_BLOB="9c193d89f7dedbc8c7726a4d421c40668ec7b89c"
+EXPECTED_EXECUTOR_VERSION='DEPLOY_EXECUTOR_VERSION="m4a-fullstack-20261129a"'
 TARGET="/usr/local/sbin/markimagemradio-deploy"
 
 test "$(id -u)" -eq 0 || {
@@ -17,7 +17,7 @@ test -s "$GIT_DEPLOY_KEY"
 
 echo "=== Buscando o executor aprovado no repositório privado ==="
 GIT_SSH_COMMAND="ssh -i $GIT_DEPLOY_KEY -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=accept-new" \
-  git -C "$APP" fetch github-private main
+  git -C "$APP" fetch github-private recovery/producao-estavel-a1df61a
 
 TMP_SCRIPT=$(mktemp)
 trap 'rm -f "$TMP_SCRIPT"' EXIT
