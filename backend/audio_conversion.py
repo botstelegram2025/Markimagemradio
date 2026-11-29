@@ -17,6 +17,9 @@ MAX_INPUT_BYTES = 30 * 1024 * 1024
 MAX_OUTPUT_BYTES = 40 * 1024 * 1024
 MIN_DURATION_SECONDS = 5
 FFMPEG_TIMEOUT_SECONDS = 180
+MIN_OUTPUT_BITRATE_KBPS = 96
+OUTPUT_BITRATE_LADDER_KBPS = (192, 160, 128, 112, 96)
+OUTPUT_SIZE_SAFETY_FACTOR = 0.90
 
 
 def _tag_text(tags, key):
@@ -63,6 +66,21 @@ def _validate_mp3(data):
         raise
     except Exception as exc:
         raise AudioNormalizationError("Arquivo MP3 inválido ou corrompido.") from exc
+
+
+def _select_output_bitrate(duration_seconds):
+    """Choose the highest MP3 bitrate expected to fit the output size limit."""
+    if duration_seconds <= 0:
+        raise AudioNormalizationError("A duração identificada para o áudio é inválida.")
+    # Reserve 10% for ID3 tags, encoder/container overhead and estimation variance.
+    budget_bytes = MAX_OUTPUT_BYTES * OUTPUT_SIZE_SAFETY_FACTOR
+    max_bitrate_kbps = (budget_bytes * 8) / duration_seconds / 1000
+    for bitrate in OUTPUT_BITRATE_LADDER_KBPS:
+        if bitrate <= max_bitrate_kbps:
+            return bitrate
+    raise AudioNormalizationError(
+        "Áudio muito longo para o limite de 40 MB, mesmo na qualidade mínima de 96 kbps."
+    )
 
 
 def normalize_audio(data, filename):
@@ -120,11 +138,12 @@ def normalize_audio(data, filename):
             if source_duration < MIN_DURATION_SECONDS:
                 raise AudioNormalizationError("O áudio deve ter pelo menos 5 segundos.")
 
+            output_bitrate = _select_output_bitrate(source_duration)
             result = subprocess.run(
                 [
                     ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
                     "-i", str(source_path), "-map", "0:a:0", "-vn", "-map_metadata", "0",
-                    "-codec:a", "libmp3lame", "-b:a", "192k", "-id3v2_version", "3",
+                    "-codec:a", "libmp3lame", "-b:a", f"{output_bitrate}k", "-id3v2_version", "3",
                     str(output_path),
                 ],
                 stdout=subprocess.PIPE,
@@ -155,6 +174,7 @@ def normalize_audio(data, filename):
         "data": output_data,
         "duration": output_duration,
         "converted": True,
+        "bitrate_kbps": output_bitrate,
         "title": title,
         "artist": artist,
         "genre": genre,
