@@ -1,7 +1,20 @@
 import subprocess
+import sys
+import types
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
+
+# The converter classes are mocked in every test; keep this unit suite independent
+# from the runtime Mutagen package installation.
+mutagen = types.ModuleType("mutagen")
+mutagen_mp3 = types.ModuleType("mutagen.mp3")
+mutagen_mp4 = types.ModuleType("mutagen.mp4")
+mutagen_mp3.MP3 = object
+mutagen_mp4.MP4 = object
+sys.modules.setdefault("mutagen", mutagen)
+sys.modules["mutagen.mp3"] = mutagen_mp3
+sys.modules["mutagen.mp4"] = mutagen_mp4
 
 import audio_conversion as conversion
 
