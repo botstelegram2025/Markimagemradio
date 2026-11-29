@@ -44,6 +44,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Instalar FFmpeg para o teste real de conversão
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Verificar sintaxe do backend
         run: python -m compileall -q backend
 
