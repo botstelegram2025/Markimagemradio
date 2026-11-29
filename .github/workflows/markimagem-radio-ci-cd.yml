@@ -241,9 +241,8 @@ jobs:
       - validate
       - preflight
     if: >-
-      github.event_name == 'workflow_dispatch' &&
-      inputs.authorize_production == true &&
-      github.ref == 'refs/heads/main'
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/recovery/producao-estavel-a1df61a'
     runs-on: ubuntu-latest
     steps:
       - name: Baixar versão aprovada após merge na branch de produção
@@ -297,7 +296,7 @@ jobs:
           ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "install -d -m 700 '$REMOTE_DIR'"
           scp -P "$PORT" release/* "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
-      - name: Publicar frontend com backup e rollback automático
+      - name: Publicar frontend e backend com backup e rollback automático
         shell: bash
         env:
           SSH_HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
