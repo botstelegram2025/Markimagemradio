@@ -7,7 +7,7 @@ on:
       - recovery/producao-estavel-a1df61a
   push:
     branches:
-      - main
+      - recovery/producao-estavel-a1df61a
   workflow_dispatch:
     inputs:
       authorize_production:
@@ -89,8 +89,10 @@ jobs:
           cp frontend/src/context/RadioContext.jsx release/
           cp frontend/src/context/audioTransition.js release/
           cp backend/routes_admin.py release/
-          sed '/^from continuous_audio import /d' backend/routes_radio.py > release/routes_radio.py
-          cat backend/continuous_audio.py >> release/routes_radio.py
+          cp backend/routes_music.py release/
+          cp backend/audio_conversion.py release/
+          cp backend/continuous_audio.py release/
+          cp backend/routes_radio.py release/
           tar -czf release/build.tar.gz -C frontend build
 
       - name: Disponibilizar pacote para o deploy autorizado
@@ -155,18 +157,24 @@ jobs:
               exit 11
             fi
 
-            echo "[2/5] Verificando executor exclusivo do frontend..."
-            if test -x /usr/local/sbin/markimagemradio-frontend-deploy; then
-              echo "OK: executor exclusivo do frontend instalado."
+            echo "[2/5] Verificando executor completo de frontend e backend..."
+            if test -x /usr/local/sbin/markimagemradio-deploy; then
+              echo "OK: executor completo instalado."
             else
-              echo "FALHA: instale scripts/install-markimagemradio-frontend-deploy.sh como root."
+              echo "FALHA: executor completo ausente; instale a versão aprovada antes de habilitar o merge automático."
               exit 12
             fi
-            if sudo -n -l /usr/local/sbin/markimagemradio-frontend-deploy /tmp/markimagemradio-frontend-preflight 0000000000000000000000000000000000000000; then
-              echo "OK: sudo permite invocar somente o executor do frontend."
+            if grep -Fq 'DEPLOY_EXECUTOR_VERSION="m4a-fullstack-20261129a"' /usr/local/sbin/markimagemradio-deploy; then
+              echo "OK: executor completo na versão esperada."
             else
-              echo "FALHA: regra sudoers do executor frontend ausente."
+              echo "FALHA: executor instalado está desatualizado. Atualize-o antes do merge."
               exit 13
+            fi
+            if sudo -n -l /usr/local/sbin/markimagemradio-deploy /tmp/markimagemradio-deploy-preflight 0000000000000000000000000000000000000000; then
+              echo "OK: sudo permite invocar somente o executor completo."
+            else
+              echo "FALHA: regra sudoers do executor completo ausente."
+              exit 14
             fi
 
             check_service() {
@@ -238,7 +246,7 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Baixar versão aprovada da main
+      - name: Baixar versão aprovada após merge na branch de produção
         uses: actions/checkout@v4
 
       - name: Baixar pacote validado pelo CI
@@ -285,9 +293,9 @@ jobs:
         run: |
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
-          REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
+          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
           ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "install -d -m 700 '$REMOTE_DIR'"
-          scp -P "$PORT" release/build.tar.gz "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          scp -P "$PORT" release/* "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
       - name: Publicar frontend com backup e rollback automático
         shell: bash
@@ -298,5 +306,5 @@ jobs:
         run: |
           set -euo pipefail
           PORT="${SSH_PORT:-22}"
-          REMOTE_DIR="/tmp/markimagemradio-frontend-$GITHUB_SHA"
-          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "sudo -n /usr/local/sbin/markimagemradio-frontend-deploy '$REMOTE_DIR' '$GITHUB_SHA'"
+          REMOTE_DIR="/tmp/markimagemradio-deploy-$GITHUB_SHA"
+          ssh -p "$PORT" "$SSH_USER@$SSH_HOST" "sudo -n /usr/local/sbin/markimagemradio-deploy '$REMOTE_DIR' '$GITHUB_SHA'"
