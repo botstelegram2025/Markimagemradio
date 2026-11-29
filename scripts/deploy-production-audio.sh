@@ -264,7 +264,7 @@ install -m 0644 "$PAYLOAD_DIR/continuous_audio.py" "$STAGE/backend/continuous_au
     JWT_SECRET="preflight-only-not-a-production-secret-20261112" \
     PYTHONPATH="$STAGE/backend:$APP/backend" \
     "$BACKEND_PYTHON" -c \
-    'import routes_radio; import routes_admin; print("Importação das rotas aprovada.")'
+    'import routes_radio; import routes_admin; import routes_music; import audio_conversion; print("Importação das rotas de rádio, música e conversão aprovada.")'
 )
 echo "Backend novo aprovado: sintaxe, imports e declarações de rotas carregaram sem erro."
 
