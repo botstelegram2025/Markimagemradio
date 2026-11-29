@@ -44,6 +44,11 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Instalar FFmpeg para o teste real de conversão
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Verificar sintaxe do backend
         run: python -m compileall -q backend
 
@@ -242,7 +247,7 @@ jobs:
       - preflight
     if: >-
       github.ref == 'refs/heads/recovery/producao-estavel-a1df61a' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.authorize_production == true))
+      (github.event_name == 'workflow_dispatch' && inputs.authorize_production == true)
     runs-on: ubuntu-latest
     steps:
       - name: Baixar versão aprovada após merge na branch de produção
