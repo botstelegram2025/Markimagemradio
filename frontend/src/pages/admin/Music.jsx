@@ -77,9 +77,9 @@ function Importer({ onDone }) {
       <div className="mt-5 rounded-xl border border-border p-4 space-y-3" data-testid="music-import-by-link">
         <div>
           <p className="font-semibold text-sm">Adicionar pelo link de áudio</p>
-          <p className="text-xs text-slate-400 mt-1">Cole um link HTTPS direto para um arquivo MP3 ou M4A público. Links de páginas do YouTube não permitem importar o áudio diretamente por este recurso.</p>
+          <p className="text-xs text-slate-400 mt-1">Cole um link HTTPS direto para um arquivo MP3 público. Links de páginas do YouTube não permitem importar o áudio diretamente por este recurso.</p>
         </div>
-        <Field label="Link direto do arquivo MP3/M4A">
+        <Field label="Link direto do arquivo MP3">
           <Input data-testid="music-audio-url-input" type="url" placeholder="https://site.com.br/audio/musica.mp3" value={audioUrl} onChange={(e) => setAudioUrl(e.target.value)} disabled={urlBusy || busy} />
         </Field>
         <label className="flex items-start gap-2 text-xs text-slate-400">
@@ -89,7 +89,7 @@ function Importer({ onDone }) {
         <Button type="button" data-testid="music-import-audio-url-btn" onClick={importUrl} disabled={!audioUrl.trim() || !authorized || urlBusy || busy}>
           <Music2 className="w-4 h-4 mr-2" />{urlBusy ? "Importando áudio…" : "Importar e adicionar à playlist"}
         </Button>
-        <p className="text-[11px] text-slate-500">MP3/M4A até 30 MB • HTTPS • sem redirecionamentos • a faixa entra na nova versão da playlist; a música em reprodução não é interrompida.</p>
+        <p className="text-[11px] text-slate-500">MP3 até 30 MB • HTTPS • sem redirecionamentos • a faixa entra na nova versão da playlist; a música em reprodução não é interrompida.</p>
       </div>
       {result && (
         <div className="mt-4 text-sm rounded-xl border border-border p-4" data-testid="music-import-result">
