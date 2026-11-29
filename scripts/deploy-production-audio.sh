@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-DEPLOY_EXECUTOR_VERSION="public-radio-backend-20261112c"
+DEPLOY_EXECUTOR_VERSION="m4a-fullstack-20261129a"
 PAYLOAD_DIR="$1"
 DEPLOY_SHA="$2"
 APP="/opt/markimagemradio-novo"
@@ -10,6 +10,8 @@ HELPER_FILE="frontend/src/context/audioTransition.js"
 ADMIN_FILE="backend/routes_admin.py"
 BACKEND_RADIO_FILE="backend/routes_radio.py"
 CONTINUOUS_AUDIO_FILE="backend/continuous_audio.py"
+MUSIC_FILE="backend/routes_music.py"
+AUDIO_CONVERSION_FILE="backend/audio_conversion.py"
 EXPECTED_INITIAL_RADIO="af4cd1d43719d63d41870260f8c3691d8c5c8f40"
 EXPECTED_INITIAL_ADMIN="cc0b4f554991a52501635d552a9c1cfc0eae3279"
 EXPECTED_INITIAL_BACKEND_RADIO="37f52b0b3b83822b07759fae0e05481c6f1a239e"
@@ -20,6 +22,8 @@ HELPER_BASELINE="$STATE_DIR/audioTransition.blob"
 ADMIN_BASELINE="$STATE_DIR/routes_admin.blob"
 BACKEND_RADIO_BASELINE="$STATE_DIR/routes_radio.blob"
 CONTINUOUS_AUDIO_BASELINE="$STATE_DIR/continuous_audio.blob"
+MUSIC_BASELINE="$STATE_DIR/routes_music.blob"
+AUDIO_CONVERSION_BASELINE="$STATE_DIR/audio_conversion.blob"
 
 test -n "$PAYLOAD_DIR" && test -n "$DEPLOY_SHA"
 case "$PAYLOAD_DIR" in
@@ -34,6 +38,8 @@ test -f "$PAYLOAD_DIR/build.tar.gz" && test ! -L "$PAYLOAD_DIR/build.tar.gz"
 test -f "$PAYLOAD_DIR/routes_admin.py" && test ! -L "$PAYLOAD_DIR/routes_admin.py"
 test -f "$PAYLOAD_DIR/routes_radio.py" && test ! -L "$PAYLOAD_DIR/routes_radio.py"
 test -f "$PAYLOAD_DIR/continuous_audio.py" && test ! -L "$PAYLOAD_DIR/continuous_audio.py"
+test -f "$PAYLOAD_DIR/routes_music.py" && test ! -L "$PAYLOAD_DIR/routes_music.py"
+test -f "$PAYLOAD_DIR/audio_conversion.py" && test ! -L "$PAYLOAD_DIR/audio_conversion.py"
 [[ "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SHA de publicação inválido."; exit 1; }
 test "$(id -u)" -eq 0 || { echo "O executor precisa ser executado como root."; exit 1; }
 test -d "$APP/.git"
@@ -44,6 +50,8 @@ test -s "$PAYLOAD_DIR/build.tar.gz"
 test -s "$PAYLOAD_DIR/routes_admin.py"
 test -s "$PAYLOAD_DIR/routes_radio.py"
 test -s "$PAYLOAD_DIR/continuous_audio.py"
+test -s "$PAYLOAD_DIR/routes_music.py"
+test -s "$PAYLOAD_DIR/audio_conversion.py"
 
 echo "=== Validando os arquivos da versão aprovada ==="
 CURRENT_RADIO_BLOB=$(git -C "$APP" hash-object "$APP/$RADIO_FILE")
@@ -54,6 +62,9 @@ NEW_ADMIN_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/routes_admin.py")
 CURRENT_BACKEND_RADIO_BLOB=$(git -C "$APP" hash-object "$APP/$BACKEND_RADIO_FILE")
 NEW_BACKEND_RADIO_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/routes_radio.py")
 NEW_CONTINUOUS_AUDIO_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/continuous_audio.py")
+CURRENT_MUSIC_BLOB=$(git -C "$APP" hash-object "$APP/$MUSIC_FILE")
+NEW_MUSIC_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/routes_music.py")
+NEW_AUDIO_CONVERSION_BLOB=$(git -C "$APP" hash-object "$PAYLOAD_DIR/audio_conversion.py")
 mkdir -p "$STATE_DIR"
 chmod 700 "$STATE_DIR"
 RADIO_BASELINE_WAS_PRESENT=0
@@ -61,11 +72,15 @@ HELPER_BASELINE_WAS_PRESENT=0
 ADMIN_BASELINE_WAS_PRESENT=0
 BACKEND_RADIO_BASELINE_WAS_PRESENT=0
 CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT=0
+MUSIC_BASELINE_WAS_PRESENT=0
+AUDIO_CONVERSION_BASELINE_WAS_PRESENT=0
 if [ -s "$RADIO_BASELINE" ]; then RADIO_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$HELPER_BASELINE" ]; then HELPER_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$ADMIN_BASELINE" ]; then ADMIN_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$BACKEND_RADIO_BASELINE" ]; then BACKEND_RADIO_BASELINE_WAS_PRESENT=1; fi
 if [ -s "$CONTINUOUS_AUDIO_BASELINE" ]; then CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT=1; fi
+if [ -s "$MUSIC_BASELINE" ]; then MUSIC_BASELINE_WAS_PRESENT=1; fi
+if [ -s "$AUDIO_CONVERSION_BASELINE" ]; then AUDIO_CONVERSION_BASELINE_WAS_PRESENT=1; fi
 
 if [ ! -s "$RADIO_BASELINE" ]; then
   if [ "$CURRENT_RADIO_BLOB" != "$EXPECTED_INITIAL_RADIO" ]; then
@@ -97,6 +112,20 @@ if [ ! -s "$BACKEND_RADIO_BASELINE" ]; then
   printf '%s\n' "$EXPECTED_INITIAL_BACKEND_RADIO" > "$BACKEND_RADIO_BASELINE"
 fi
 
+if [ ! -s "$MUSIC_BASELINE" ]; then
+  if [ "$CURRENT_MUSIC_BLOB" != "$EXPECTED_INITIAL_MUSIC" ]; then
+    echo "ABORTADO: routes_music.py diverge da base conhecida."
+    exit 1
+  fi
+  printf '%s\\n' "$EXPECTED_INITIAL_MUSIC" > "$MUSIC_BASELINE"
+fi
+if [ ! -s "$AUDIO_CONVERSION_BASELINE" ]; then
+  if [ -e "$APP/$AUDIO_CONVERSION_FILE" ]; then
+    echo "ABORTADO: audio_conversion.py já existe, mas não há baseline registrado."
+    exit 1
+  fi
+  printf '%s\\n' "ABSENT" > "$AUDIO_CONVERSION_BASELINE"
+fi
 if [ ! -s "$CONTINUOUS_AUDIO_BASELINE" ]; then
   if [ -e "$APP/$CONTINUOUS_AUDIO_FILE" ]; then
     echo "ABORTADO: continuous_audio.py já existe, mas não há baseline registrado."
@@ -139,6 +168,22 @@ BASELINE_BACKEND_RADIO=$(cat "$BACKEND_RADIO_BASELINE")
 if [ "$CURRENT_BACKEND_RADIO_BLOB" != "$BASELINE_BACKEND_RADIO" ] && [ "$CURRENT_BACKEND_RADIO_BLOB" != "$NEW_BACKEND_RADIO_BLOB" ]; then
   echo "ABORTADO: routes_radio.py foi alterado fora do deploy GitHub."
   echo "A alteração local foi preservada; nenhum arquivo será substituído."
+  exit 1
+fi
+BASELINE_MUSIC=$(cat "$MUSIC_BASELINE")
+if [ "$CURRENT_MUSIC_BLOB" != "$BASELINE_MUSIC" ] && [ "$CURRENT_MUSIC_BLOB" != "$NEW_MUSIC_BLOB" ]; then
+  echo "ABORTADO: routes_music.py foi alterado fora do deploy GitHub."
+  exit 1
+fi
+BASELINE_AUDIO_CONVERSION=$(cat "$AUDIO_CONVERSION_BASELINE")
+if [ -e "$APP/$AUDIO_CONVERSION_FILE" ]; then
+  CURRENT_AUDIO_CONVERSION_BLOB=$(git -C "$APP" hash-object "$APP/$AUDIO_CONVERSION_FILE")
+  if [ "$BASELINE_AUDIO_CONVERSION" != "ABSENT" ] && [ "$CURRENT_AUDIO_CONVERSION_BLOB" != "$BASELINE_AUDIO_CONVERSION" ] && [ "$CURRENT_AUDIO_CONVERSION_BLOB" != "$NEW_AUDIO_CONVERSION_BLOB" ]; then
+    echo "ABORTADO: audio_conversion.py foi alterado fora do deploy GitHub."
+    exit 1
+  fi
+elif [ "$BASELINE_AUDIO_CONVERSION" != "ABSENT" ]; then
+  echo "ABORTADO: audio_conversion.py foi removido localmente."
   exit 1
 fi
 BASELINE_CONTINUOUS_AUDIO=$(cat "$CONTINUOUS_AUDIO_BASELINE")
@@ -186,6 +231,9 @@ fi
 if [ "$BACKEND_RADIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
   cp -a "$BACKEND_RADIO_BASELINE" "$BACKUP/state/routes_radio.blob"
 fi
+if [ "$MUSIC_BASELINE_WAS_PRESENT" -eq 1 ]; then cp -a "$MUSIC_BASELINE" "$BACKUP/state/routes_music.blob"; fi
+if [ "$AUDIO_CONVERSION_BASELINE_WAS_PRESENT" -eq 1 ]; then cp -a "$AUDIO_CONVERSION_BASELINE" "$BACKUP/state/audio_conversion.blob"
+fi
 if [ "$CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
   cp -a "$CONTINUOUS_AUDIO_BASELINE" "$BACKUP/state/continuous_audio.blob"
 fi
@@ -230,9 +278,14 @@ fi
 cp -a "$FRONTEND/build" "$BACKUP/build"
 cp -a "$APP/$ADMIN_FILE" "$BACKUP/routes_admin.py"
 cp -a "$APP/$BACKEND_RADIO_FILE" "$BACKUP/routes_radio.py"
+cp -a "$APP/$MUSIC_FILE" "$BACKUP/routes_music.py"
+AUDIO_CONVERSION_HAD_FILE=0
+if [ -e "$APP/$AUDIO_CONVERSION_FILE" ]; then AUDIO_CONVERSION_HAD_FILE=1; cp -a "$APP/$AUDIO_CONVERSION_FILE" "$BACKUP/audio_conversion.py"; fi
 
 SOURCE_INSTALL_STARTED=0
 BACKEND_INSTALL_STARTED=0
+MUSIC_INSTALL_STARTED=0
+AUDIO_CONVERSION_INSTALL_STARTED=0
 CONTINUOUS_AUDIO_INSTALL_STARTED=0
 BUILD_INSTALL_STARTED=0
 STATE_INSTALL_STARTED=0
@@ -256,6 +309,8 @@ rollback() {
   if [ "$BACKEND_INSTALL_STARTED" -eq 1 ]; then
     cp -a "$BACKUP/routes_admin.py" "$APP/$ADMIN_FILE"
     cp -a "$BACKUP/routes_radio.py" "$APP/$BACKEND_RADIO_FILE"
+    cp -a "$BACKUP/routes_music.py" "$APP/$MUSIC_FILE"
+    if [ "$AUDIO_CONVERSION_HAD_FILE" -eq 1 ]; then cp -a "$BACKUP/audio_conversion.py" "$APP/$AUDIO_CONVERSION_FILE"; else rm -f "$APP/$AUDIO_CONVERSION_FILE"; fi
     if [ "$CONTINUOUS_AUDIO_BASELINE" = "ABSENT" ]; then rm -f "$APP/$CONTINUOUS_AUDIO_FILE"; else cp -a "$BACKUP/continuous_audio.py" "$APP/$CONTINUOUS_AUDIO_FILE"; fi
     systemctl restart markimagemradio-backend.service
   fi
@@ -280,6 +335,8 @@ rollback() {
     else
       rm -f "$BACKEND_RADIO_BASELINE"
     fi
+    if [ "$MUSIC_BASELINE_WAS_PRESENT" -eq 1 ]; then cp -a "$BACKUP/state/routes_music.blob" "$MUSIC_BASELINE"; else rm -f "$MUSIC_BASELINE"; fi
+    if [ "$AUDIO_CONVERSION_BASELINE_WAS_PRESENT" -eq 1 ]; then cp -a "$BACKUP/state/audio_conversion.blob" "$AUDIO_CONVERSION_BASELINE"; else rm -f "$AUDIO_CONVERSION_BASELINE"; fi
     if [ "$CONTINUOUS_AUDIO_BASELINE_WAS_PRESENT" -eq 1 ]; then
       cp -a "$BACKUP/state/continuous_audio.blob" "$CONTINUOUS_AUDIO_BASELINE"
     else
@@ -298,6 +355,10 @@ install -m 0644 "$PAYLOAD_DIR/routes_admin.py" "$APP/$ADMIN_FILE"
 install -m 0644 "$PAYLOAD_DIR/routes_radio.py" "$APP/$BACKEND_RADIO_FILE"
 CONTINUOUS_AUDIO_INSTALL_STARTED=1
 install -m 0644 "$PAYLOAD_DIR/continuous_audio.py" "$APP/$CONTINUOUS_AUDIO_FILE"
+MUSIC_INSTALL_STARTED=1
+install -m 0644 "$PAYLOAD_DIR/routes_music.py" "$APP/$MUSIC_FILE"
+AUDIO_CONVERSION_INSTALL_STARTED=1
+install -m 0644 "$PAYLOAD_DIR/audio_conversion.py" "$APP/$AUDIO_CONVERSION_FILE"
 SOURCE_INSTALL_STARTED=1
 install -m 0644 "$PAYLOAD_DIR/RadioContext.jsx" "$FRONTEND/src/context/RadioContext.jsx"
 install -m 0644 "$PAYLOAD_DIR/audioTransition.js" "$FRONTEND/src/context/audioTransition.js"
@@ -354,7 +415,11 @@ printf '%s\n' "$(git -C "$APP" hash-object "$APP/$BACKEND_RADIO_FILE")" > "$BACK
 mv "$BACKEND_RADIO_BASELINE.tmp" "$BACKEND_RADIO_BASELINE"
 printf '%s\n' "$(git -C "$APP" hash-object "$APP/$CONTINUOUS_AUDIO_FILE")" > "$CONTINUOUS_AUDIO_BASELINE.tmp"
 mv "$CONTINUOUS_AUDIO_BASELINE.tmp" "$CONTINUOUS_AUDIO_BASELINE"
-chmod 600 "$RADIO_BASELINE" "$HELPER_BASELINE" "$ADMIN_BASELINE" "$BACKEND_RADIO_BASELINE" "$CONTINUOUS_AUDIO_BASELINE"
+printf '%s\\n' "$(git -C "$APP" hash-object "$APP/$MUSIC_FILE")" > "$MUSIC_BASELINE.tmp"
+mv "$MUSIC_BASELINE.tmp" "$MUSIC_BASELINE"
+printf '%s\\n' "$(git -C "$APP" hash-object "$APP/$AUDIO_CONVERSION_FILE")" > "$AUDIO_CONVERSION_BASELINE.tmp"
+mv "$AUDIO_CONVERSION_BASELINE.tmp" "$AUDIO_CONVERSION_BASELINE"
+chmod 600 "$RADIO_BASELINE" "$HELPER_BASELINE" "$ADMIN_BASELINE" "$BACKEND_RADIO_BASELINE" "$CONTINUOUS_AUDIO_BASELINE" "$MUSIC_BASELINE" "$AUDIO_CONVERSION_BASELINE"
 trap - ERR
 rm -rf "$STAGE" "$PAYLOAD_DIR"
 echo "PUBLICAÇÃO CONCLUÍDA."
