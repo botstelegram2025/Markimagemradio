@@ -62,8 +62,8 @@ class AudioConversionTests(unittest.TestCase):
 
     def test_ffmpeg_timeout_is_reported(self):
         mp4 = SimpleNamespace(info=SimpleNamespace(length=12.0), tags={})
-        with patch.object(conversion, "MP4", return_value=mp4), \\
-             patch.object(conversion.shutil, "which", return_value="/usr/bin/ffmpeg"), \\
+        with patch.object(conversion, "MP4", return_value=mp4), \
+             patch.object(conversion.shutil, "which", return_value="/usr/bin/ffmpeg"), \
              patch.object(conversion.subprocess, "run", side_effect=subprocess.TimeoutExpired("ffmpeg", 180)):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "Tempo limite"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
@@ -71,9 +71,9 @@ class AudioConversionTests(unittest.TestCase):
     def test_converted_output_must_be_valid_mp3(self):
         mp4 = SimpleNamespace(info=SimpleNamespace(length=12.0), tags={})
         completed = subprocess.CompletedProcess([], 0, b"not-an-mp3", b"")
-        with patch.object(conversion, "MP4", return_value=mp4), \\
-             patch.object(conversion.shutil, "which", return_value="/usr/bin/ffmpeg"), \\
-             patch.object(conversion.subprocess, "run", return_value=completed), \\
+        with patch.object(conversion, "MP4", return_value=mp4), \
+             patch.object(conversion.shutil, "which", return_value="/usr/bin/ffmpeg"), \
+             patch.object(conversion.subprocess, "run", return_value=completed), \
              patch.object(conversion, "MP3", side_effect=Exception("invalid")):
             with self.assertRaisesRegex(conversion.AudioNormalizationError, "MP3 inválido"):
                 conversion.normalize_audio(b"m4a", "track.m4a")
