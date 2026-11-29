@@ -13,6 +13,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
 from mutagen.mp3 import MP3, HeaderNotFoundError
 from mutagen.id3 import ID3
+from audio_conversion import normalize_audio, AudioNormalizationError
 from pydantic import BaseModel
 
 from core import (db, now_iso, new_id, require_roles, STAFF, store_file, read_file, audit, get_settings,
@@ -35,55 +36,85 @@ def _tag(tags, key):
 
 
 async def ingest_mp3(data: bytes, filename: str, genre: str, package_id: str, user: dict):
-    """Validates and stores one MP3. Returns (status, track_id, reason)."""
-    if not filename.lower().endswith(".mp3"):
-        return "rejected", None, "Formato não permitido (somente MP3)"
+    """Normalize MP3/M4A to MP3 and store only the playback MP3."""
+    filename = os.path.basename(filename or "arquivo")
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in (".mp3", ".m4a"):
+        return "rejected", None, "Formato não permitido (envie MP3 ou M4A)"
     if len(data) > MAX_FILE:
         return "rejected", None, "Arquivo maior que 30 MB"
+
     try:
-        audio = MP3(io.BytesIO(data))
-        duration = round(audio.info.length, 2)
-        if duration < 5:
-            raise HeaderNotFoundError("too short")
-    except Exception:
-        return "rejected", None, "Arquivo corrompido ou inválido"
-    import hashlib
-    sha1 = hashlib.sha1(data).hexdigest()
+        normalized = await asyncio.to_thread(normalize_audio, data, filename)
+    except AudioNormalizationError as exc:
+        return "rejected", None, str(exc)
+
+    playback_data = normalized["data"]
+    duration = normalized["duration"]
+    sha1 = hashlib.sha1(playback_data).hexdigest()
     dup = await db.tracks.find_one({"sha1": sha1, "status": {"$ne": "excluida"}}, {"_id": 0})
     if dup:
         return "duplicate", dup["id"], f"Duplicada de '{dup['title']}'"
-    title, artist, tgenre, cover = "", "", "", None
-    try:
-        tags = ID3(io.BytesIO(data))
-        title, artist, tgenre = _tag(tags, "TIT2"), _tag(tags, "TPE1"), _tag(tags, "TCON")
-        apic = tags.getall("APIC")
-        if apic:
-            cover = apic[0]
-    except Exception:
-        pass
-    base = os.path.splitext(os.path.basename(filename))[0]
+
+    title = normalized.get("title") or ""
+    artist = normalized.get("artist") or ""
+    tgenre = normalized.get("genre") or ""
+    cover_data = normalized.get("cover_data")
+    cover_mime = normalized.get("cover_mime")
+    if not normalized.get("converted"):
+        try:
+            tags = ID3(io.BytesIO(playback_data))
+            title = title or _tag(tags, "TIT2")
+            artist = artist or _tag(tags, "TPE1")
+            tgenre = tgenre or _tag(tags, "TCON")
+            apic = tags.getall("APIC")
+            if apic and not cover_data:
+                cover_data, cover_mime = apic[0].data, apic[0].mime
+        except Exception:
+            pass
+
+    base = os.path.splitext(filename)[0]
     if not title:
         if " - " in base:
-            artist, title = [x.strip() for x in base.split(" - ", 1)]
+            artist, title = [part.strip() for part in base.split(" - ", 1)]
         else:
             title = base
-    f = await store_file("music", data, "audio/mpeg", "mp3", os.path.basename(filename), uploaded_by=user["id"])
+
+    stored = await store_file(
+        "music", playback_data, "audio/mpeg", "mp3",
+        base + ".mp3", uploaded_by=user["id"],
+    )
     cover_id = None
-    if cover is not None:
+    if cover_data:
         try:
-            ext = "png" if "png" in cover.mime else "jpg"
-            cover_id = (await store_file("cover", cover.data, cover.mime or "image/jpeg", ext))["id"]
+            cover_ext = "png" if (cover_mime or "").lower() == "image/png" else "jpg"
+            cover_id = (await store_file(
+                "cover", cover_data, cover_mime or "image/jpeg", cover_ext
+            ))["id"]
         except Exception:
             cover_id = None
-    tid = new_id()
-    await db.tracks.insert_one({"id": tid, "title": title[:200], "artist": artist[:200] or "Desconhecido",
-                                "genre": genre or tgenre or "Geral", "duration": duration, "file_id": f["id"],
-                                "cover_file_id": cover_id, "package_id": package_id, "sha1": sha1,
-                                "source_filename": os.path.basename(filename), "status": "ativa", "play_count": 0,
-                                "global_completed_play_count": 0, "last_played_at": None,
-                                "created_by": user["id"], "created_at": now_iso()})
-    return "accepted", tid, ""
 
+    tid = new_id()
+    track = {
+        "id": tid, "title": title[:200], "artist": artist[:200] or "Desconhecido",
+        "genre": genre or tgenre or "Geral", "duration": duration, "file_id": stored["id"],
+        "cover_file_id": cover_id, "package_id": package_id, "sha1": sha1,
+        "source_filename": filename, "source_format": ext.lstrip("."),
+        "playback_format": "mp3", "converted": bool(normalized.get("converted")),
+        "status": "ativa", "play_count": 0, "global_completed_play_count": 0,
+        "last_played_at": None, "created_by": user["id"], "created_at": now_iso(),
+    }
+    try:
+        await db.tracks.insert_one(dict(track))
+    except Exception:
+        try:
+            await delete_file_if_unreferenced(stored["id"])
+            if cover_id:
+                await delete_file_if_unreferenced(cover_id)
+        except Exception:
+            pass
+        raise
+    return "accepted", tid, ""
 
 async def finalize_package(pkg_id, name, source, results, user):
     track_ids = [r["track_id"] for r in results if r["status"] == "accepted"]
@@ -156,8 +187,11 @@ async def upload_tracks(files: list[UploadFile] = File(...), genre: str = Form("
     pkg_id = new_id()
     results = []
     for f in files[:200]:
-        data = await f.read()
-        st, tid, reason = await ingest_mp3(data, f.filename or "arquivo", genre, pkg_id, user)
+        data = await f.read(MAX_FILE + 1)
+        if len(data) > MAX_FILE:
+            st, tid, reason = "rejected", None, "Arquivo maior que 30 MB"
+        else:
+            st, tid, reason = await ingest_mp3(data, f.filename or "arquivo", genre, pkg_id, user)
         results.append({"file": f.filename, "status": st, "track_id": tid, "reason": reason})
     return await finalize_package(pkg_id, package_name or f"Envio avulso {now_iso()[:10]}", "upload", results, user)
 
@@ -181,8 +215,8 @@ async def upload_zip(file: UploadFile = File(...), genre: str = Form(""), packag
         )
         for info in infos[:2000]:
             n = info.filename
-            if not n.lower().endswith(".mp3"):
-                st, tid, reason = "rejected", None, "Formato não permitido (somente MP3)"
+            if os.path.splitext(n)[1].lower() not in (".mp3", ".m4a"):
+                st, tid, reason = "rejected", None, "Formato não permitido (envie MP3 ou M4A)"
             elif info.file_size > MAX_FILE:
                 st, tid, reason = "rejected", None, "Arquivo maior que 30 MB"
             else:
