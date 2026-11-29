@@ -25,7 +25,7 @@ class AudioConversionTests(unittest.TestCase):
     def test_adaptive_bitrate_selects_highest_rate_that_fits(self):
         # 30 minutes fits at 160 kbps with the 10% safety margin, not 192 kbps.
         self.assertEqual(conversion._select_output_bitrate(30 * 60), 160)
-        self.assertEqual(conversion._select_output_bitrate(60 * 60), 96)
+        self.assertEqual(conversion._select_output_bitrate(40 * 60), 112)
 
     def test_audio_too_long_for_minimum_bitrate_is_rejected(self):
         with self.assertRaisesRegex(conversion.AudioNormalizationError, "qualidade mínima de 96 kbps"):
