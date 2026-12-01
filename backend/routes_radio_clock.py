@@ -33,6 +33,8 @@ class RadioClockScheduler:
         self.started = False
         self.attempted_target = None
         self.fading_out_target = None
+        self.retry_after = 0.0
+        self.checked_target = None
 
     async def start(self):
         if self.started:
@@ -52,11 +54,11 @@ class RadioClockScheduler:
         try:
             settings = await get_settings()
             if not settings.get("radio_clock_enabled"):
-                return None
+                return b""
             voice = (settings.get("radio_clock_voice") or "").strip()
             if not voice.startswith("profile:"):
                 # Never silently fall back to a generic voice for the station clock.
-                return None
+                return b""
             volume = max(0, min(100, int(settings.get("radio_clock_volume", 25))))
             sound = settings.get("radio_clock_sound", "classic")
             cache_key = hashlib.sha256(
@@ -118,7 +120,14 @@ class RadioClockScheduler:
 
         if self.preparing and self.preparing.done() and self.prepared_pcm is None:
             try:
-                self.prepared_pcm = self.preparing.result()
+                result = self.preparing.result()
+                if result == b"":
+                    # Disabled or no voice selected: re-check periodically so
+                    # enabling the clock in the admin panel takes effect live.
+                    self.attempted_target = None
+                    self.retry_after = monotonic_now + 60.0
+                else:
+                    self.prepared_pcm = result
             except Exception:
                 self.prepared_pcm = None
             self.preparing = None
@@ -130,7 +139,12 @@ class RadioClockScheduler:
         remaining = (self.target - local_now()).total_seconds()
 
         # Start preparing the following clock well before its scheduled boundary.
-        if remaining <= PREPARE_AHEAD_SECONDS and self.preparing is None and self.prepared_pcm is None:
+        if (
+            remaining <= PREPARE_AHEAD_SECONDS
+            and self.preparing is None
+            and self.prepared_pcm is None
+            and monotonic_now >= self.retry_after
+        ):
             self._start_preparation()
 
         if remaining < -0.10:
@@ -144,6 +158,12 @@ class RadioClockScheduler:
             return frame, b""
 
         if 0 < remaining <= FADE_SECONDS and self.prepared_pcm:
+            if self.checked_target != self.target:
+                latest_settings = await get_settings()
+                self.checked_target = self.target
+                if not latest_settings.get("radio_clock_enabled"):
+                    self.prepared_pcm = None
+                    return frame, b""
             self.fading_out_target = self.target
             return scale_pcm(frame, remaining / FADE_SECONDS), b""
 
@@ -177,6 +197,8 @@ class RadioClockScheduler:
             self.preparing = None
             self.attempted_target = None
             self.fading_out_target = None
+            self.retry_after = 0.0
+            self.checked_target = None
             self._start_preparation()
             return faded, extra
 
