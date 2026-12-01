@@ -146,7 +146,8 @@ class ContinuousMP3Encoder:
             self.failure = fallback or RuntimeError("O processo FFmpeg encerrou sem informar o motivo.")
         raise RuntimeError(f"Codificador MP3 contínuo falhou: {self.failure}") from self.failure
 
-    async def write_pcm(self, pcm: bytes):
+    async def write_pcm(self, pcm: bytes, before_frame=None):
+        """Write PCM on one continuous clock; optionally inject audio before source frames."""
         if self.process is None or self.closed:
             raise RuntimeError("Codificador MP3 contínuo não está ativo.")
         if self.failure:
@@ -154,10 +155,11 @@ class ContinuousMP3Encoder:
         stream = self.process.stdin
         loop = asyncio.get_running_loop()
         next_deadline = loop.time()
-        for offset in range(0, len(pcm), PCM_FRAME_BYTES):
-            frame = pcm[offset:offset + PCM_FRAME_BYTES]
+
+        async def write_frame(frame):
+            nonlocal next_deadline
             if not frame:
-                continue
+                return
             try:
                 stream.write(frame)
                 await stream.drain()
@@ -167,6 +169,22 @@ class ContinuousMP3Encoder:
             await asyncio.sleep(max(0.0, next_deadline - loop.time()))
             if self.failure:
                 await self._raise_encoder_failure()
+
+        for offset in range(0, len(pcm), PCM_FRAME_BYTES):
+            frame = pcm[offset:offset + PCM_FRAME_BYTES]
+            if not frame:
+                continue
+            extra = b""
+            if before_frame is not None:
+                result = await before_frame(frame, loop.time())
+                if isinstance(result, tuple):
+                    frame, extra = result
+                elif result is not None:
+                    frame = result
+            if extra:
+                for extra_offset in range(0, len(extra), PCM_FRAME_BYTES):
+                    await write_frame(extra[extra_offset:extra_offset + PCM_FRAME_BYTES])
+            await write_frame(frame)
 
     async def close(self):
         if self.closed:
