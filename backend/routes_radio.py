@@ -10,6 +10,7 @@ from datetime import datetime, timedelta
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
 from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
+from routes_radio_clock import RadioClockScheduler
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response, StreamingResponse
@@ -1082,6 +1083,7 @@ class PublicRadioBroadcaster:
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
+        self.clock = RadioClockScheduler(self.business_id)
 
     async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -1322,6 +1324,7 @@ class PublicRadioBroadcaster:
         encoder = ContinuousMP3Encoder(self.broadcast)
         try:
             await encoder.start()
+            await self.clock.start()
             item = await advance(self.business_id, allow_recent_fallback=True)
             pcm_data = None
             while not self.stopped:
@@ -1354,7 +1357,10 @@ class PublicRadioBroadcaster:
 
                     next_task = asyncio.create_task(self.prepare_next_audio(item))
                     try:
-                        await encoder.write_pcm(pcm_data)
+                        await encoder.write_pcm(
+                            pcm_data,
+                            before_frame=self.clock.before_frame if item.get("type") == "music" else None,
+                        )
                     except BaseException:
                         next_task.cancel()
                         await asyncio.gather(next_task, return_exceptions=True)
