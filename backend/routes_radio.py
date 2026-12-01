@@ -1359,7 +1359,7 @@ class PublicRadioBroadcaster:
                     try:
                         await encoder.write_pcm(
                             pcm_data,
-                            before_frame=self.clock.before_frame if item.get("type") == "music" else None,
+                            before_frame=self.clock.before_frame,
                         )
                     except BaseException:
                         next_task.cancel()
