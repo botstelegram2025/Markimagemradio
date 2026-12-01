@@ -1,5 +1,7 @@
 import unittest
 from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 from radio_clock_policy import (
@@ -25,13 +27,21 @@ class RadioClockPolicyTests(unittest.TestCase):
         )
 
     def test_midnight_and_noon_are_spoken_naturally(self):
-        midnight = clock_announcement_text(datetime(2026, 11, 30, 0, 0, tzinfo=TZ))
-        noon = clock_announcement_text(datetime(2026, 11, 30, 12, 0, tzinfo=TZ))
+        fake = SimpleNamespace(num2words=lambda n, lang: {
+            0: "zero", 1: "um", 12: "doze", 30: "trinta"
+        }[n])
+        with patch.dict("sys.modules", {"num2words": fake}):
+            midnight = clock_announcement_text(datetime(2026, 11, 30, 0, 0, tzinfo=TZ))
+            noon = clock_announcement_text(datetime(2026, 11, 30, 12, 0, tzinfo=TZ))
         self.assertIn("meia-noite", midnight)
         self.assertIn("meio-dia", noon)
 
     def test_half_hour_includes_minutes(self):
-        text = clock_announcement_text(datetime(2026, 11, 30, 10, 30, tzinfo=TZ))
+        fake = SimpleNamespace(num2words=lambda n, lang: {
+            10: "dez", 30: "trinta"
+        }[n])
+        with patch.dict("sys.modules", {"num2words": fake}):
+            text = clock_announcement_text(datetime(2026, 11, 30, 10, 30, tzinfo=TZ))
         self.assertIn("trinta minutos", text)
         self.assertIn("MarkImagem Rádio", text)
 
