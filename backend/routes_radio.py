@@ -1083,7 +1083,7 @@ class PublicRadioBroadcaster:
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
-        self.clock = RadioClockScheduler(self.business_id)
+        self.clock = None
 
     async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -1324,6 +1324,8 @@ class PublicRadioBroadcaster:
         encoder = ContinuousMP3Encoder(self.broadcast)
         try:
             await encoder.start()
+            if self.clock is None:
+                self.clock = RadioClockScheduler(self.business_id)
             await self.clock.start()
             item = await advance(self.business_id, allow_recent_fallback=True)
             pcm_data = None
