@@ -1,4 +1,4 @@
-name: MarkImagem Rádio - CI e publicação controlada
+name: MarkImagem Rádio - CI do Relógio Falado e publicação controlada
 
 on:
   pull_request:
