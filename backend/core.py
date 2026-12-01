@@ -415,6 +415,17 @@ async def save_settings(patch: dict):
             if not 1 <= hours <= MAX_PLAYLIST_HOURS or not hours.is_integer():
                 raise HTTPException(400, "A duração máxima da playlist é de 48 horas.")
             v = int(hours)
+        if k == "radio_clock_volume":
+            try:
+                v = int(v)
+            except (TypeError, ValueError, OverflowError):
+                raise HTTPException(400, "O volume do relógio deve ser um número entre 0 e 100.")
+            if not 0 <= v <= 100:
+                raise HTTPException(400, "O volume do relógio deve ser um número entre 0 e 100.")
+        if k == "radio_clock_sound" and v not in ("classic", "none"):
+            raise HTTPException(400, "Selecione um efeito sonoro válido para o relógio.")
+        if k == "radio_clock_voice" and v and not str(v).startswith("profile:"):
+            raise HTTPException(400, "O relógio falado deve utilizar uma voz clonada cadastrada.")
         if k in SECRET_KEYS:
             if v is None or str(v).startswith("••••"):
                 continue
