@@ -8,6 +8,12 @@ from datetime import timedelta
 from core import db, local_now, now_iso, new_id, get_settings, store_file, read_file, log_error
 from continuous_audio import decode_to_pcm, PCM_BYTES_PER_SECOND, PCM_FRAME_BYTES, SAMPLE_RATE
 from tts import synthesize, record_usage
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from core import require_roles, STAFF
+
+router = APIRouter()
+staff = require_roles(*STAFF)
 
 TEMPLATE_VERSION = "markimagem-clock-v1"
 FADE_SECONDS = 1.5
@@ -81,6 +87,7 @@ class RadioClockScheduler:
         self.prepared_key = None
         self.fade_in_until = 0.0
         self.started = False
+        self.attempted_target = None
 
     async def start(self):
         if self.started:
@@ -90,7 +97,10 @@ class RadioClockScheduler:
         self._start_preparation()
 
     def _start_preparation(self):
+        if self.target is None or self.attempted_target == self.target:
+            return
         if self.preparing is None or self.preparing.done():
+            self.attempted_target = self.target
             self.preparing = asyncio.create_task(self._prepare(self.target))
 
     async def _prepare(self, target):
@@ -182,10 +192,11 @@ class RadioClockScheduler:
             self.target = next_clock_boundary(local_now())
             self.prepared_pcm = None
             self.preparing = None
+            self.attempted_target = None
             self._start_preparation()
             return frame, b""
 
-        if 0 <= remaining <= FADE_SECONDS and self.prepared_pcm:
+        if -0.10 <= remaining <= FADE_SECONDS and self.prepared_pcm:
             gain = max(0.0, min(1.0, remaining / FADE_SECONDS))
             faded = scale_pcm(frame, gain)
             event_key = f"{self.business_id}:{self.target.strftime('%Y-%m-%dT%H:%M')}"
@@ -200,6 +211,7 @@ class RadioClockScheduler:
                 self.target = next_clock_boundary(self.target)
                 self.prepared_pcm = None
                 self.preparing = None
+                self.attempted_target = None
                 self._start_preparation()
                 return faded, b""
 
@@ -212,6 +224,7 @@ class RadioClockScheduler:
             )
             self.target = next_clock_boundary(self.target)
             self.preparing = None
+            self.attempted_target = None
             self._start_preparation()
             return faded, extra
 
@@ -219,3 +232,41 @@ class RadioClockScheduler:
             elapsed = max(0.0, FADE_SECONDS - (self.fade_in_until - monotonic_now))
             return scale_pcm(frame, min(1.0, elapsed / FADE_SECONDS)), b""
         return frame, b""
+
+
+@router.get("/admin/radio-clock/status")
+async def radio_clock_status(user=Depends(staff)):
+    settings = await get_settings()
+    voice = settings.get("radio_clock_voice") or ""
+    return {
+        "enabled": bool(settings.get("radio_clock_enabled")),
+        "voice": voice,
+        "sound": settings.get("radio_clock_sound", "classic"),
+        "volume": int(settings.get("radio_clock_volume", 25)),
+        "next_boundary": next_clock_boundary(local_now()).isoformat(),
+        "timezone": "America/Sao_Paulo",
+        "schedule": "00 e 30 minutos",
+    }
+
+
+@router.post("/admin/radio-clock/test")
+async def test_radio_clock(user=Depends(staff)):
+    settings = await get_settings()
+    voice = (settings.get("radio_clock_voice") or "").strip()
+    if not voice.startswith("profile:"):
+        raise HTTPException(400, "Selecione uma voz clonada do ElevenLabs nas configurações do relógio.")
+    try:
+        result = await synthesize(
+            "Atenção! Este é um teste do relógio falado da MarkImagem Rádio.",
+            voice, speed=1.0, pause_s=0.35,
+        )
+        await record_usage(
+            None, result["provider"], result["chars"], result["cost_usd"],
+            user=user, kind="radio_clock_test",
+        )
+        return StreamingResponse(
+            iter([result["audio"]]), media_type="audio/mpeg",
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
+        raise HTTPException(503, f"Não foi possível gerar o teste de voz: {str(exc)[:300]}")
