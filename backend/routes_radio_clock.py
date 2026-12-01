@@ -34,15 +34,24 @@ def next_clock_boundary(dt):
 
 def clock_announcement_text(target):
     from num2words import num2words
-    hour = num2words(target.hour, lang="pt_BR")
     minute = num2words(target.minute, lang="pt_BR")
-    if target.minute == 0:
-        time_text = f"{hour} horas"
+    if target.hour == 0:
+        hour_text = "meia-noite"
+    elif target.hour == 12:
+        hour_text = "meio-dia"
+    elif target.hour == 1:
+        hour_text = "uma hora"
     else:
-        time_text = f"{hour} horas e {minute} minutos"
+        hour_text = f"{num2words(target.hour, lang='pt_BR')} horas"
+
+    if target.minute == 0:
+        time_text = hour_text
+    else:
+        time_text = f"{hour_text} e {minute} minutos"
+    verb = "é" if target.minute == 0 and target.hour in (0, 1, 12) else "são"
     return (
         "Atenção! Está na hora certa na MarkImagem Rádio. "
-        f"Agora são exatamente {time_text}!"
+        f"Agora {verb} exatamente {time_text}!"
     )
 
 
@@ -88,6 +97,7 @@ class RadioClockScheduler:
         self.fade_in_until = 0.0
         self.started = False
         self.attempted_target = None
+        self.fading_out_target = None
 
     async def start(self):
         if self.started:
@@ -196,9 +206,12 @@ class RadioClockScheduler:
             self._start_preparation()
             return frame, b""
 
-        if -0.10 <= remaining <= FADE_SECONDS and self.prepared_pcm:
-            gain = max(0.0, min(1.0, remaining / FADE_SECONDS))
-            faded = scale_pcm(frame, gain)
+        if 0 < remaining <= FADE_SECONDS and self.prepared_pcm:
+            self.fading_out_target = self.target
+            return scale_pcm(frame, remaining / FADE_SECONDS), b""
+
+        if -0.10 <= remaining <= 0 and self.prepared_pcm:
+            faded = scale_pcm(frame, 0.0)
             event_key = f"{self.business_id}:{self.target.strftime('%Y-%m-%dT%H:%M')}"
             try:
                 await db.radio_clock_runs.insert_one({
@@ -212,6 +225,7 @@ class RadioClockScheduler:
                 self.prepared_pcm = None
                 self.preparing = None
                 self.attempted_target = None
+                self.fading_out_target = None
                 self._start_preparation()
                 return faded, b""
 
@@ -225,6 +239,7 @@ class RadioClockScheduler:
             self.target = next_clock_boundary(self.target)
             self.preparing = None
             self.attempted_target = None
+            self.fading_out_target = None
             self._start_preparation()
             return faded, extra
 
