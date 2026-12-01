@@ -150,10 +150,14 @@ class RadioClockScheduler:
         if remaining < -0.10:
             # The exact boundary was missed (for example, an advert was on air).
             # Do not announce late; move safely to the next half-hour.
+            if self.preparing and not self.preparing.done():
+                self.preparing.cancel()
             self.target = next_clock_boundary(local_now())
             self.prepared_pcm = None
             self.preparing = None
             self.attempted_target = None
+            self.retry_after = 0.0
+            self.checked_target = None
             self._start_preparation()
             return frame, b""
 
@@ -183,6 +187,8 @@ class RadioClockScheduler:
                 self.preparing = None
                 self.attempted_target = None
                 self.fading_out_target = None
+                self.retry_after = 0.0
+                self.checked_target = None
                 self._start_preparation()
                 return faded, b""
 
