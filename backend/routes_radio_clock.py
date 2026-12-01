@@ -161,13 +161,14 @@ class RadioClockScheduler:
             self._start_preparation()
             return frame, b""
 
+        if -0.10 <= remaining <= FADE_SECONDS and self.prepared_pcm and self.checked_target != self.target:
+            latest_settings = await get_settings()
+            self.checked_target = self.target
+            if not latest_settings.get("radio_clock_enabled"):
+                self.prepared_pcm = None
+                return frame, b""
+
         if 0 < remaining <= FADE_SECONDS and self.prepared_pcm:
-            if self.checked_target != self.target:
-                latest_settings = await get_settings()
-                self.checked_target = self.target
-                if not latest_settings.get("radio_clock_enabled"):
-                    self.prepared_pcm = None
-                    return frame, b""
             self.fading_out_target = self.target
             return scale_pcm(frame, remaining / FADE_SECONDS), b""
 
