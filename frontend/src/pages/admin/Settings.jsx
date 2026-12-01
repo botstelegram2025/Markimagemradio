@@ -61,11 +61,16 @@ export default function SettingsPage() {
     }).catch(() => setVoiceOptions([]));
     api.get("/admin/music/drive/service-account/status").then((r) => setDriveServiceAccount(r.data)).catch(() => setDriveServiceAccount(null));
   }, [load]);
+  useEffect(() => {
+    if (s && !s.radio_clock_voice && voiceOptions.length) {
+      setS({ ...s, radio_clock_voice: voiceOptions[0].id });
+    }
+  }, [s, voiceOptions]);
   if (!s) return <Loading />;
   const set = (k) => (e) => setS({ ...s, [k]: e?.target ? e.target.value : e });
   const save = async () => {
     try {
-      const body = { ...s, grace_days: Number(s.grace_days), expiry_alert_days: Number(s.expiry_alert_days), tts_monthly_char_limit_per_client: Number(s.tts_monthly_char_limit_per_client), playlist_max_hours: Number(s.playlist_max_hours) };
+      const body = { ...s, grace_days: Number(s.grace_days), expiry_alert_days: Number(s.expiry_alert_days), tts_monthly_char_limit_per_client: Number(s.tts_monthly_char_limit_per_client), playlist_max_hours: Number(s.playlist_max_hours), radio_clock_volume: Number(s.radio_clock_volume ?? 25) };
       delete body.webhook_url;
       const { data } = await api.put("/admin/settings", body);
       setS({ ...data, webhook_url: s.webhook_url });
@@ -84,6 +89,19 @@ export default function SettingsPage() {
       toast.success(data.configured ? "Conta de serviço Google salva com criptografia." : "Conta de serviço removida.");
     } catch (e) { toast.error(errMsg(e)); }
     finally { setDriveServiceAccountBusy(false); }
+  };
+  const testRadioClock = async () => {
+    let objectUrl = null;
+    try {
+      const { data } = await api.post("/admin/radio-clock/test", {}, { responseType: "blob" });
+      objectUrl = URL.createObjectURL(data);
+      const player = new Audio(objectUrl);
+      player.onended = () => URL.revokeObjectURL(objectUrl);
+      await player.play();
+    } catch (e) {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      toast.error(errMsg(e, "Não foi possível reproduzir o teste do relógio."));
+    }
   };
   const testMp = async () => {
     try {
@@ -156,7 +174,7 @@ export default function SettingsPage() {
             </label>
             <Field label="Voz clonada da locução">
               <NativeSelect
-                data-testid="settings-radio-clock-voice"
+                testid="settings-radio-clock-voice"
                 value={s.radio_clock_voice || ""}
                 onChange={set("radio_clock_voice")}
               >
@@ -168,7 +186,7 @@ export default function SettingsPage() {
             </Field>
             <Field label="Efeito sonoro antes da locução">
               <NativeSelect
-                data-testid="settings-radio-clock-sound"
+                testid="settings-radio-clock-sound"
                 value={s.radio_clock_sound || "classic"}
                 onChange={set("radio_clock_sound")}
               >
@@ -191,6 +209,14 @@ export default function SettingsPage() {
               nos minutos 00 e 30, no horário de Brasília. A música será suavemente reduzida
               e retomada do mesmo ponto após o anúncio.
             </p>
+            <Button
+              variant="secondary"
+              data-testid="settings-radio-clock-test"
+              disabled={!s.radio_clock_voice || !voiceOptions.length}
+              onClick={testRadioClock}
+            >
+              Testar voz cadastrada
+            </Button>
             {!voiceOptions.length && (
               <p className="text-xs text-amber-600">
                 Nenhuma voz clonada pronta foi encontrada. Verifique o cadastro da voz e a chave ElevenLabs.
