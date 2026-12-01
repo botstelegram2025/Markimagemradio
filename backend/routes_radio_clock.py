@@ -83,10 +83,12 @@ class RadioClockScheduler:
                 )
                 await db.radio_clock_cache.update_one(
                     {"cache_key": cache_key},
-                    {"$setOnInsert": {
-                        "id": new_id(), "cache_key": cache_key, "business_id": self.business_id,
+                    {"$set": {
+                        "business_id": self.business_id,
                         "target_at": target.isoformat(), "voice": voice, "file_id": stored["id"],
-                        "template_version": TEMPLATE_VERSION, "created_at": now_iso(),
+                        "template_version": TEMPLATE_VERSION, "updated_at": now_iso(),
+                    }, "$setOnInsert": {
+                        "id": new_id(), "cache_key": cache_key, "created_at": now_iso(),
                     }},
                     upsert=True,
                 )
