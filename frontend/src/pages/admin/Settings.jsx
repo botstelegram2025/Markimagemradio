@@ -43,12 +43,22 @@ function Categories() {
 
 export default function SettingsPage() {
   const [s, setS] = useState(null);
+  const [voiceOptions, setVoiceOptions] = useState([]);
   const [driveServiceAccount, setDriveServiceAccount] = useState(null);
   const [driveServiceAccountJson, setDriveServiceAccountJson] = useState("");
   const [driveServiceAccountBusy, setDriveServiceAccountBusy] = useState(false);
   const load = useCallback(() => api.get("/admin/settings").then((r) => setS(r.data)), []);
   useEffect(() => {
     load();
+    api.get("/admin/tts/voices").then((r) => {
+      const ready = (r.data.voices || []).filter((v) => v.provider === "elevenlabs" && v.ready);
+      setVoiceOptions(ready);
+      if (ready.length) {
+        setS((current) => current && !current.radio_clock_voice
+          ? { ...current, radio_clock_voice: ready[0].id }
+          : current);
+      }
+    }).catch(() => setVoiceOptions([]));
     api.get("/admin/music/drive/service-account/status").then((r) => setDriveServiceAccount(r.data)).catch(() => setDriveServiceAccount(null));
   }, [load]);
   if (!s) return <Loading />;
@@ -132,6 +142,60 @@ export default function SettingsPage() {
             <Field label="Modelo de voz provisória (OpenAI)"><NativeSelect value={s.openai_tts_model} onChange={set("openai_tts_model")}><option value="tts-1">tts-1 (mais barato)</option><option value="tts-1-hd">tts-1-hd (melhor qualidade)</option></NativeSelect></Field>
             <Field label="Voz padrão"><Input value={s.default_voice} onChange={set("default_voice")} data-testid="settings-default-voice" /></Field>
             <Field label="Limite mensal de caracteres por cliente (controle de custo)"><Input type="number" value={s.tts_monthly_char_limit_per_client} onChange={set("tts_monthly_char_limit_per_client")} /></Field>
+          </div>
+        </Panel>
+        <Panel title="Relógio Falado" testid="settings-radio-clock">
+          <div className="space-y-4">
+            <label className="flex items-center gap-3 text-sm">
+              <Switch
+                data-testid="settings-radio-clock-enabled"
+                checked={!!s.radio_clock_enabled}
+                onCheckedChange={set("radio_clock_enabled")}
+              />
+              Ativar anúncio automático da hora certa
+            </label>
+            <Field label="Voz clonada da locução">
+              <NativeSelect
+                data-testid="settings-radio-clock-voice"
+                value={s.radio_clock_voice || ""}
+                onChange={set("radio_clock_voice")}
+              >
+                <option value="">Selecione uma voz clonada</option>
+                {voiceOptions.map((voice) => (
+                  <option key={voice.id} value={voice.id}>{voice.label}</option>
+                ))}
+              </NativeSelect>
+            </Field>
+            <Field label="Efeito sonoro antes da locução">
+              <NativeSelect
+                data-testid="settings-radio-clock-sound"
+                value={s.radio_clock_sound || "classic"}
+                onChange={set("radio_clock_sound")}
+              >
+                <option value="classic">Relógio clássico — tic-tac tradicional</option>
+                <option value="none">Sem efeito sonoro</option>
+              </NativeSelect>
+            </Field>
+            <Field label="Volume do tic-tac (0 a 100)">
+              <Input
+                data-testid="settings-radio-clock-volume"
+                type="number"
+                min="0"
+                max="100"
+                value={s.radio_clock_volume ?? 25}
+                onChange={set("radio_clock_volume")}
+              />
+            </Field>
+            <p className="text-xs text-slate-500">
+              A locução será preparada antecipadamente e inserida na transmissão central
+              nos minutos 00 e 30, no horário de Brasília. A música será suavemente reduzida
+              e retomada do mesmo ponto após o anúncio.
+            </p>
+            {!voiceOptions.length && (
+              <p className="text-xs text-amber-600">
+                Nenhuma voz clonada pronta foi encontrada. Verifique o cadastro da voz e a chave ElevenLabs.
+              </p>
+            )}
           </div>
         </Panel>
         <Panel title="Inadimplência e validade">
