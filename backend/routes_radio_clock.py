@@ -279,6 +279,8 @@ async def save_radio_clock_settings(business_id: str, body: dict, user=Depends(s
 
 @router.get("/admin/radio-clock/status")
 async def radio_clock_status(business_id: str, user=Depends(staff)):
+    if not await db.businesses.find_one({"id": business_id}, {"_id": 1}):
+        raise HTTPException(404, "Estabelecimento não encontrado")
     settings = await get_radio_clock_config(business_id)
     return {
         "business_id": business_id,
@@ -295,6 +297,8 @@ async def radio_clock_status(business_id: str, user=Depends(staff)):
 
 @router.post("/admin/radio-clock/test")
 async def test_radio_clock(business_id: str, user=Depends(staff)):
+    if not await db.businesses.find_one({"id": business_id}, {"_id": 1}):
+        raise HTTPException(404, "Estabelecimento não encontrado")
     settings = await get_radio_clock_config(business_id)
     voice = settings["voice"]
     if not voice.startswith("profile:"):
