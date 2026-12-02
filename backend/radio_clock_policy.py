@@ -1,21 +1,7 @@
 """Pure helpers for the MarkImagem spoken clock; safe to unit-test without app services."""
 import math
 import struct
-from datetime import timedelta
-
 from continuous_audio import SAMPLE_RATE
-
-
-def next_clock_boundary(dt):
-    """Return the next Brasília half-hour boundary strictly after dt."""
-    base = dt.replace(second=0, microsecond=0)
-    if dt.minute < 30:
-        target = base.replace(minute=30)
-    else:
-        target = base.replace(minute=0) + timedelta(hours=1)
-    if target <= dt:
-        target += timedelta(minutes=30)
-    return target
 
 
 def clock_time_text(target):
@@ -65,18 +51,6 @@ def classic_tick_pcm(volume=25):
                 samples[pos] = value
                 samples[pos + 1] = value
     return struct.pack("<" + "h" * len(samples), *samples)
-
-
-def scale_pcm(data, gain):
-    if gain >= 0.999:
-        return data
-    if gain <= 0:
-        return bytes(len(data))
-    usable = len(data) - (len(data) % 2)
-    values = struct.unpack("<" + "h" * (usable // 2), data[:usable])
-    scaled = struct.pack("<" + "h" * len(values), *(int(value * gain) for value in values))
-    return scaled + data[usable:]
-
 
 
 def should_insert_clock_before_break(songs_completed, interval_songs, enabled, has_ad_break, voice_ready):
