@@ -67,8 +67,6 @@ async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, 
             filters.append(audio_filter)
         if playback_duration:
             command += ["-t", f"{playback_duration:.3f}"]
-    elif advertisement and not normalize:
-        filters.append(advertisement_pcm_filters())
     if filters:
         command += ["-af", ",".join(filters)]
     command += [
