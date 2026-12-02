@@ -18,6 +18,8 @@ def clock_time_text(target):
 
     if target.minute == 0:
         time_text = hour_text
+    elif target.minute == 1:
+        time_text = f"{hour_text} e um minuto"
     else:
         time_text = f"{hour_text} e {minute} minutos"
     return time_text
@@ -27,7 +29,7 @@ def clock_announcement_text(target, template=None, business_name="MarkImagem Rá
     time_text = clock_time_text(target)
     if template:
         return template.replace("{nome_estabelecimento}", business_name).replace("{hora}", time_text)
-    verb = "é" if target.minute == 0 and target.hour in (0, 1, 12) else "são"
+    verb = "é" if target.hour in (0, 1, 12) else "são"
     return (
         f"Atenção! Está na hora certa na {business_name}. "
         f"Agora {verb} exatamente {time_text}!"
