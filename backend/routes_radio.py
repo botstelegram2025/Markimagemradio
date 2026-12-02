@@ -11,6 +11,7 @@ from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
 from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
+from radio_clock_policy import should_insert_clock_before_break
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response, StreamingResponse
@@ -409,10 +410,9 @@ async def advance(business_id, allow_recent_fallback=False):
         if break_due:
             state["ads_remaining_in_break"] = min(ads_target, len(ads))
         clock_settings = await get_radio_clock_config(business_id)
-        clock_due = (
-            clock_settings["enabled"]
-            and clock_settings["voice"].startswith("profile:")
-            and state["radio_clock_songs_count"] >= clock_settings["interval_songs"]
+        clock_due = should_insert_clock_before_break(
+            state["radio_clock_songs_count"], clock_settings["interval_songs"],
+            clock_settings["enabled"], True, clock_settings["voice"].startswith("profile:"),
         )
         if break_due and clock_due:
             state["radio_clock_songs_count"] = 0
