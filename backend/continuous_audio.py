@@ -216,3 +216,26 @@ class ContinuousMP3Encoder:
                 self.reader_task.cancel()
                 await asyncio.gather(self.reader_task, return_exceptions=True)
             self.reader_task = None
+
+
+def crossfade_pcm(current_pcm: bytes, next_pcm: bytes, duration_seconds: float):
+    """Blend the tail of one PCM source with the head of the next."""
+    import struct
+    if not current_pcm or not next_pcm:
+        return current_pcm or b"", next_pcm or b""
+    try:
+        duration = max(0.0, float(duration_seconds))
+    except (TypeError, ValueError):
+        duration = 0.0
+    overlap_bytes = int(duration * PCM_BYTES_PER_SECOND)
+    overlap_bytes -= overlap_bytes % PCM_FRAME_BYTES
+    overlap_bytes = min(overlap_bytes, len(current_pcm) - len(current_pcm) % PCM_FRAME_BYTES, len(next_pcm) - len(next_pcm) % PCM_FRAME_BYTES)
+    if overlap_bytes <= 0:
+        return current_pcm, next_pcm
+    count = overlap_bytes // SAMPLE_WIDTH_BYTES
+    left = struct.unpack("<" + "h" * count, current_pcm[-overlap_bytes:])
+    right = struct.unpack("<" + "h" * count, next_pcm[:overlap_bytes])
+    denominator = max(1, count - 1)
+    mixed = [max(-32768, min(32767, round(a * (1 - i / denominator) + b * (i / denominator)))) for i, (a, b) in enumerate(zip(left, right))]
+    blended = struct.pack("<" + "h" * count, *mixed)
+    return current_pcm[:-overlap_bytes] + blended, next_pcm[overlap_bytes:]
