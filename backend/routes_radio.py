@@ -414,7 +414,7 @@ async def advance(business_id, allow_recent_fallback=False):
             state["radio_clock_songs_count"], clock_settings["interval_songs"],
             clock_settings["enabled"], break_due, clock_settings["voice"].startswith("profile:"),
         )
-        if clock_due:
+        if clock_due and not state.get("pending_radio_clock_break"):
             state["radio_clock_songs_count"] = 0
             state["pending_radio_clock_break"] = True
             item = ("radio_clock", {
@@ -422,6 +422,10 @@ async def advance(business_id, allow_recent_fallback=False):
                 "title": "Hora certa", "artist": "Relógio Falado", "duration": 0,
             })
         else:
+            # Se a locução já foi enfileirada, esta passagem seleciona o bloco
+            # comercial que virá imediatamente depois dela.
+            if state.get("pending_radio_clock_break"):
+                state["pending_radio_clock_break"] = False
             jingle_settings = await get_radio_jingle_settings(business_id)
             active_jingles = await get_active_radio_jingles(business_id)
             if jingle_settings["enabled"] and due_radio_jingles(state, active_jingles):
