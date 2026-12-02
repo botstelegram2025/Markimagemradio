@@ -1204,7 +1204,44 @@ class PublicRadioBroadcaster:
                 "audio_data": None,
                 "jingle_id": None,
                 "jingle_audio_data": None,
+                "clock_pcm": None,
+                "clock_target_minute": None,
             }
+
+            # A locução do relógio é preparada enquanto a música ainda está no ar.
+            # Assim, a chamada ao TTS não cria uma pausa entre a música e o intervalo.
+            rules = await get_rules(self.business_id)
+            clock_settings = await get_radio_clock_config(self.business_id)
+            interval = radio_ad_interval_settings(rules)
+            ads = [] if rules.get("ads_paused") else await eligible_ads(self.business_id, local_now())
+            ads_due = (
+                int(state.get("songs_since_break", 0) or 0) + 1 >= interval["music_per_interval"]
+                and bool(ads)
+            )
+            clock_due = (
+                clock_settings["enabled"]
+                and clock_settings["voice"].startswith("profile:")
+                and int(state.get("radio_clock_songs_count", 0) or 0) + 1 >= clock_settings["interval_songs"]
+                and ads_due
+            )
+            if clock_due:
+                current = state.get("current") or {}
+                try:
+                    duration = max(0.0, float(current.get("duration") or 0))
+                    started_at = datetime.fromisoformat(current["started_at"])
+                    elapsed = max(0.0, (now() - started_at).total_seconds())
+                    remaining = max(0.0, duration - elapsed)
+                    estimated_end = local_now() + timedelta(seconds=remaining)
+                    prepared["clock_target_minute"] = estimated_end.strftime("%Y%m%d%H%M")
+                    prepared["clock_pcm"] = await prepare_radio_clock_pcm(
+                        self.business_id, target_at=estimated_end
+                    )
+                except Exception as exc:
+                    await log_error(
+                        "radio_clock_prefetch",
+                        f"{self.business_id}: {exc}",
+                        business_id=self.business_id,
+                    )
 
             if jingle_due:
                 selected_jingle = await preview_next_radio_jingle(state, self.business_id)
@@ -1222,14 +1259,12 @@ class PublicRadioBroadcaster:
                         prepared["jingle_id"] = selected_jingle["id"]
                         prepared["jingle_audio_data"] = jingle_data
 
-            rules = await get_rules(self.business_id)
             if rules.get("ads_paused"):
-                return prepared if prepared["jingle_id"] else None
+                return prepared if prepared["jingle_id"] or prepared["clock_pcm"] else None
 
-            ads = await eligible_ads(self.business_id, local_now())
             ad = preview_next_ad(state, ads)
             if not ad:
-                return prepared if prepared["jingle_id"] else None
+                return prepared if prepared["jingle_id"] or prepared["clock_pcm"] else None
 
             prepared["ad_id"] = ad["id"]
             voice_doc = await db.files.find_one(
@@ -1360,7 +1395,24 @@ class PublicRadioBroadcaster:
             if not next_item:
                 return None
             if next_item.get("type") == "radio_clock":
-                # A hora é sintetizada somente quando a música anterior termina.
+                # Recupera a locução já sintetizada durante a música anterior.
+                task = self.prefetch_task
+                self.prefetch_task = None
+                if task is not None:
+                    try:
+                        self.prefetched_sequence = await asyncio.wait_for(
+                            task, timeout=PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS
+                        )
+                    except (asyncio.TimeoutError, Exception):
+                        self.prefetched_sequence = None
+                prepared_clock = self.prefetched_sequence or {}
+                expected_minute = local_now().strftime("%Y%m%d%H%M")
+                if (
+                    prepared_clock.get("clock_pcm")
+                    and prepared_clock.get("clock_target_minute") == expected_minute
+                ):
+                    return next_item, prepared_clock["clock_pcm"]
+                # Se a música atravessou a virada do minuto, gera a hora atual no fallback.
                 return next_item, None
             next_audio = await self.load_item_audio(next_item)
             next_pcm = await decode_to_pcm(
