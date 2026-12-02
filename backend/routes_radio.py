@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
-from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm, PCM_FRAME_BYTES
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm_frame, PCM_FRAME_BYTES
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 from radio_clock_policy import should_insert_clock_before_break
 
@@ -1521,8 +1521,11 @@ class PublicRadioBroadcaster:
                                 next_frame = next_pcm[offset:offset + PCM_FRAME_BYTES]
                                 next_frame_index += 1
                                 if len(next_frame) == len(frame):
-                                    blended, _unused = crossfade_pcm(frame, next_frame, 0.02)
-                                    return blended
+                                    return crossfade_pcm_frame(
+                                        frame, next_frame,
+                                        current_index - (total_frames - overlap_frames),
+                                        overlap_frames,
+                                    )
                         return frame
 
                     try:
