@@ -1125,6 +1125,22 @@ class PublicRadioBroadcaster:
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
+        self.maintenance_tasks = set()
+
+    async def _complete_music_in_background(self, item):
+        try:
+            await complete_music_playback(item, self.business_id)
+        except Exception as exc:
+            await log_error(
+                "public_radio_music_completion",
+                f"{self.business_id}: {exc}",
+                business_id=self.business_id,
+            )
+
+    def _schedule_music_completion(self, item):
+        task = asyncio.create_task(self._complete_music_in_background(item))
+        self.maintenance_tasks.add(task)
+        task.add_done_callback(self.maintenance_tasks.discard)
 
     async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -1416,13 +1432,16 @@ class PublicRadioBroadcaster:
                     try:
                         await encoder.write_pcm(pcm_data)
                         if item.get("type") == "music":
-                            await complete_music_playback(item, self.business_id)
+                            # Libera a preparação da próxima peça imediatamente ao fim do áudio.
+                            # Métricas e manutenção do histórico rodam fora do caminho crítico.
+                            next_ready.set()
+                            self._schedule_music_completion(item)
                     except BaseException:
                         next_task.cancel()
                         await asyncio.gather(next_task, return_exceptions=True)
                         raise
                     finally:
-                        # A contagem e a seleção do próximo item só começam após o fim real da peça.
+                        # A seleção continua condicionada ao término real da peça.
                         next_ready.set()
 
                     try:
