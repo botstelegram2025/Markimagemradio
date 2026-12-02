@@ -70,17 +70,19 @@ class RadioClockScheduler:
 
     async def _prepare(self, target):
         try:
-            settings = await get_settings()
-            if not settings.get("radio_clock_enabled"):
+            settings = await get_radio_clock_config(self.business_id)
+            if not settings["enabled"]:
                 return b""
-            voice = (settings.get("radio_clock_voice") or "").strip()
+            voice = settings["voice"]
             if not voice.startswith("profile:"):
                 # Never silently fall back to a generic voice for the station clock.
                 return b""
-            volume = max(0, min(100, int(settings.get("radio_clock_volume", 25))))
-            sound = settings.get("radio_clock_sound", "classic")
+            volume = settings["volume"]
+            sound = settings["sound"]
+            business_name = await get_business_name(self.business_id)
+            rendered_text = clock_announcement_text(target, settings["announcement_template"], business_name)
             cache_key = hashlib.sha256(
-                f"{self.business_id}|{target.isoformat()}|{voice}|{TEMPLATE_VERSION}".encode()
+                f"{self.business_id}|{target.isoformat()}|{voice}|{TEMPLATE_VERSION}|{rendered_text}".encode()
             ).hexdigest()
 
             cached = await db.radio_clock_cache.find_one({"cache_key": cache_key}, {"_id": 0})
@@ -93,8 +95,7 @@ class RadioClockScheduler:
                     speech_mp3, _ = await read_file(file_doc)
 
             if not speech_mp3:
-                text = clock_announcement_text(target)
-                result = await synthesize(text, voice, speed=1.0, pause_s=0.35)
+                result = await synthesize(rendered_text, voice, speed=1.0, pause_s=0.35)
                 speech_mp3 = result["audio"]
                 stored = await store_file(
                     "radio_clock_audio", speech_mp3, "audio/mpeg", "mp3",
@@ -180,9 +181,9 @@ class RadioClockScheduler:
             return frame, b""
 
         if -0.10 <= remaining <= FADE_SECONDS and self.prepared_pcm and self.checked_target != self.target:
-            latest_settings = await get_settings()
+            latest_settings = await get_radio_clock_config(self.business_id)
             self.checked_target = self.target
-            if not latest_settings.get("radio_clock_enabled"):
+            if not latest_settings["enabled"]:
                 self.prepared_pcm = None
                 return frame, b""
 
