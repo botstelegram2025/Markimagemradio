@@ -412,9 +412,9 @@ async def advance(business_id, allow_recent_fallback=False):
         clock_settings = await get_radio_clock_config(business_id)
         clock_due = should_insert_clock_before_break(
             state["radio_clock_songs_count"], clock_settings["interval_songs"],
-            clock_settings["enabled"], True, clock_settings["voice"].startswith("profile:"),
+            clock_settings["enabled"], break_due, clock_settings["voice"].startswith("profile:"),
         )
-        if break_due and clock_due:
+        if clock_due:
             state["radio_clock_songs_count"] = 0
             state["pending_radio_clock_break"] = True
             item = ("radio_clock", {
