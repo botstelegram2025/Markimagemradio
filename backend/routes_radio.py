@@ -902,7 +902,7 @@ PUBLIC_AD_BACKGROUND_GAIN = 0.042
 def public_ad_mix_filter():
     """Keep the music bed behind the voice while raising both channels by 5%."""
     return (
-        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
+        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
         f"[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_BACKGROUND_GAIN:.3f}[bed];"
         "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]"
     )
@@ -942,10 +942,10 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
             if result.returncode == 0 and output_path.is_file():
                 mixed = output_path.read_bytes()
                 if mixed:
-                    return mixed
+                    return mixed, True
         except (OSError, subprocess.SubprocessError):
             pass
-    return voice_data
+    return voice_data, False
 
 
 MUSIC_FADE_START_OFFSET_SECONDS = 2.0
@@ -1202,6 +1202,7 @@ class PublicRadioBroadcaster:
                 "ad_id": None,
                 "background_id": None,
                 "audio_data": None,
+                "audio_normalized": False,
                 "jingle_id": None,
                 "jingle_audio_data": None,
                 "clock_pcm": None,
@@ -1300,9 +1301,10 @@ class PublicRadioBroadcaster:
                         and await public_file_is_playable(background_doc, self.business_id)
                     ):
                         background_data, _background_type = await read_file(background_doc)
-                        prepared_audio = await asyncio.to_thread(
+                        prepared_audio, audio_normalized = await asyncio.to_thread(
                             mix_public_ad_background, voice_data, background_data
                         )
+                        prepared["audio_normalized"] = audio_normalized
 
             prepared["audio_data"] = prepared_audio
             return prepared
@@ -1342,6 +1344,7 @@ class PublicRadioBroadcaster:
             ):
                 # Preserve the prefetched ad audio: it belongs to this same
                 # interval and will be consumed immediately after the jingle.
+                item["_audio_normalized"] = False
                 return prepared["jingle_audio_data"]
 
         if item.get("type") == "ad":
@@ -1352,6 +1355,7 @@ class PublicRadioBroadcaster:
                 and prepared.get("background_id") == expected_background_id
                 and prepared.get("audio_data")
             ):
+                item["_audio_normalized"] = bool(prepared.get("audio_normalized"))
                 self.prefetched_sequence = None
                 return prepared["audio_data"]
             self.prefetched_sequence = None
@@ -1381,9 +1385,10 @@ class PublicRadioBroadcaster:
                 and await public_file_is_playable(background_doc, self.business_id)
             ):
                 background_data, _background_type = await read_file(background_doc)
-                audio_data = await asyncio.to_thread(
+                audio_data, audio_normalized = await asyncio.to_thread(
                     mix_public_ad_background, audio_data, background_data
                 )
+                item["_audio_normalized"] = audio_normalized
         return audio_data
 
     async def prepare_next_audio(self, current_item, ready_event=None):
@@ -1420,6 +1425,7 @@ class PublicRadioBroadcaster:
                 music=next_item.get("type") == "music",
                 advertisement=next_item.get("type") == "ad",
                 duration_seconds=next_item.get("duration"),
+                normalize=not bool(next_item.pop("_audio_normalized", False)),
             )
             if not next_pcm:
                 raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
@@ -1466,6 +1472,7 @@ class PublicRadioBroadcaster:
                                 music=item.get("type") == "music",
                                 advertisement=item.get("type") == "ad",
                                 duration_seconds=item.get("duration"),
+                                normalize=not bool(item.pop("_audio_normalized", False)),
                             )
                     if not pcm_data:
                         raise RuntimeError("Não foi possível decodificar a peça para áudio PCM.")
