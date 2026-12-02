@@ -64,7 +64,7 @@ function RadioClockSettings() {
     setLoading(true);
     try {
       const { data } = await api.get("/admin/radio-clock/settings", { params: { business_id: businessId } });
-      setConfig({ ...data, announcement_template: data.announcement_template || defaultTemplate });
+      setConfig({ ...data, interval_songs: data.interval_songs || 3, announcement_template: data.announcement_template || defaultTemplate });
     } catch (e) {
       toast.error(errMsg(e));
       setConfig(null);
@@ -98,7 +98,7 @@ function RadioClockSettings() {
   return (
     <Panel title="Relógio Falado — configuração por rádio" testid="settings-radio-clock">
       <div className="space-y-4">
-        <p className="text-sm text-slate-500">Cada estabelecimento possui ativação, voz, efeito e texto independentes. O relógio anuncia nos minutos 00 e 30, no horário de Brasília.</p>
+        <p className="text-sm text-slate-500">Configuração independente por estabelecimento. A hora entra no final de uma música, imediatamente antes do início do bloco de anúncios, conforme a quantidade de músicas escolhida. O horário falado é atualizado no instante da locução (Brasília).</p>
         <Field label="Estabelecimento">
           <NativeSelect testid="radio-clock-business" value={businessId} onChange={setBusinessId}>
             <option value="">Selecione um estabelecimento</option>
@@ -110,6 +110,9 @@ function RadioClockSettings() {
             <Switch data-testid="settings-radio-clock-enabled" checked={!!config.enabled} onCheckedChange={set("enabled")} />
             Ativar anúncio automático da hora certa nesta rádio
           </label>
+          <Field label="Anunciar a hora após quantas músicas?" hint="A contagem considera somente músicas concluídas. A locução aguarda o próximo bloco comercial e nunca corta música, anúncio ou vinheta.">
+            <Input data-testid="settings-radio-clock-interval" type="number" min="1" max="50" step="1" value={config.interval_songs ?? 3} onChange={set("interval_songs")} />
+          </Field>
           <Field label="Voz clonada da locução">
             <NativeSelect testid="settings-radio-clock-voice" value={config.voice || ""} onChange={set("voice")}>
               <option value="">Selecione uma voz clonada</option>
@@ -132,7 +135,7 @@ function RadioClockSettings() {
             <Button data-testid="settings-radio-clock-save" disabled={saving || !config.voice} onClick={save}>{saving ? "Salvando..." : "Salvar configuração desta rádio"}</Button>
             <Button variant="secondary" data-testid="settings-radio-clock-test" disabled={!config.voice || !voices.length} onClick={test}>Testar locução</Button>
           </div>
-          <p className="text-xs text-slate-500">Salve as alterações antes de testar. A música será suavemente reduzida e retomada do mesmo ponto após a locução.</p>
+          <p className="text-xs text-slate-500">Salve as alterações antes de testar. A locução será reproduzida entre o fim da música e o início do bloco comercial; se não houver bloco naquele momento, aguardará a próxima oportunidade.</p>
         </>}
       </div>
     </Panel>
