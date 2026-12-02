@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
-from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm, PCM_FRAME_BYTES
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 from radio_clock_policy import should_insert_clock_before_break
 
