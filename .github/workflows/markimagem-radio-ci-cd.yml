@@ -8,6 +8,7 @@ on:
     branches:
       - main
       - feature/relogio-falado
+      - feature/radio-stability-loudness
   workflow_dispatch:
     inputs:
       authorize_production:
