@@ -4,6 +4,7 @@ on:
   pull_request:
     branches:
       - main
+      - ci/relogio-validation
   push:
     branches:
       - feature/relogio-falado
