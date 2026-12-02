@@ -76,3 +76,14 @@ def scale_pcm(data, gain):
     values = struct.unpack("<" + "h" * (usable // 2), data[:usable])
     scaled = struct.pack("<" + "h" * len(values), *(int(value * gain) for value in values))
     return scaled + data[usable:]
+
+
+
+def should_insert_clock_before_break(songs_completed, interval_songs, enabled, has_ad_break, voice_ready):
+    """Only enqueue the clock at a real commercial break after the configured songs."""
+    try:
+        interval = max(1, min(50, int(interval_songs)))
+        completed = max(0, int(songs_completed))
+    except (TypeError, ValueError):
+        return False
+    return bool(enabled and voice_ready and has_ad_break and completed >= interval)
