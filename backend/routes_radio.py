@@ -398,8 +398,11 @@ async def advance(business_id, allow_recent_fallback=False):
 
     if previous_type == "music":
         # Só músicas concluídas entram na contagem do relógio e do intervalo comercial.
-        state["songs_since_break"] = int(state.get("songs_since_break", 0) or 0) + 1
-        state["radio_clock_songs_count"] = int(state.get("radio_clock_songs_count", 0) or 0) + 1
+        counted_music_id = previous_item.get("history_id") or previous_item.get("id")
+        if state.get("radio_clock_last_counted_music") != counted_music_id:
+            state["songs_since_break"] = int(state.get("songs_since_break", 0) or 0) + 1
+            state["radio_clock_songs_count"] = int(state.get("radio_clock_songs_count", 0) or 0) + 1
+            state["radio_clock_last_counted_music"] = counted_music_id
         state["pending_ad_after_jingle"] = False
         ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
         break_due = state["songs_since_break"] >= music_target and bool(ads)
