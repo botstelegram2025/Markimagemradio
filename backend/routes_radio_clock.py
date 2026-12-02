@@ -3,9 +3,9 @@ import asyncio
 import hashlib
 from datetime import timedelta
 
-from core import db, local_now, now_iso, new_id, get_settings, store_file, read_file, log_error
+from core import db, local_now, now_iso, new_id, store_file, read_file, log_error
 from continuous_audio import decode_to_pcm, PCM_BYTES_PER_SECOND
-from radio_clock_policy import next_clock_boundary, clock_announcement_text, clock_time_text, classic_tick_pcm, scale_pcm
+from radio_clock_policy import next_clock_boundary, clock_announcement_text, classic_tick_pcm, scale_pcm
 from tts import synthesize, record_usage
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import StreamingResponse
