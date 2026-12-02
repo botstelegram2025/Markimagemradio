@@ -9,6 +9,7 @@ from radio_clock_policy import (
     clock_announcement_text,
     classic_tick_pcm,
     scale_pcm,
+    should_insert_clock_before_break,
 )
 
 
@@ -57,6 +58,14 @@ class RadioClockPolicyTests(unittest.TestCase):
                 "Super Aliança",
             )
         self.assertEqual(text, "Você está ouvindo Super Aliança. Agora são dez horas e trinta minutos.")
+
+    def test_clock_waits_for_a_real_ad_break_and_configured_song_count(self):
+        self.assertFalse(should_insert_clock_before_break(3, 3, True, False, True))
+        self.assertFalse(should_insert_clock_before_break(2, 3, True, True, True))
+        self.assertFalse(should_insert_clock_before_break(3, 3, False, True, True))
+        self.assertFalse(should_insert_clock_before_break(3, 3, True, True, False))
+        self.assertTrue(should_insert_clock_before_break(3, 3, True, True, True))
+        self.assertTrue(should_insert_clock_before_break(7, 3, True, True, True))
 
     def test_classic_tick_tock_has_two_seconds_of_stereo_pcm(self):
         audio = classic_tick_pcm(25)
