@@ -18,7 +18,7 @@ def next_clock_boundary(dt):
     return target
 
 
-def clock_announcement_text(target):
+def clock_time_text(target):
     from num2words import num2words
     minute = num2words(target.minute, lang="pt_BR")
     if target.hour == 0:
@@ -34,9 +34,16 @@ def clock_announcement_text(target):
         time_text = hour_text
     else:
         time_text = f"{hour_text} e {minute} minutos"
+    return time_text
+
+
+def clock_announcement_text(target, template=None, business_name="MarkImagem Rádio"):
+    time_text = clock_time_text(target)
+    if template:
+        return template.replace("{nome_estabelecimento}", business_name).replace("{hora}", time_text)
     verb = "é" if target.minute == 0 and target.hour in (0, 1, 12) else "são"
     return (
-        "Atenção! Está na hora certa na MarkImagem Rádio. "
+        f"Atenção! Está na hora certa na {business_name}. "
         f"Agora {verb} exatamente {time_text}!"
     )
 
