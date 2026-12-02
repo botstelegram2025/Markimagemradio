@@ -357,7 +357,7 @@ async def test_radio_clock(business_id: str, user=Depends(staff)):
     if not voice.startswith("profile:"):
         raise HTTPException(400, "Selecione e salve uma voz clonada do ElevenLabs para este estabelecimento.")
     business_name = await get_business_name(business_id)
-    sample_target = next_clock_boundary(local_now())
+    sample_target = local_now().replace(second=0, microsecond=0)
     text = clock_announcement_text(sample_target, settings["announcement_template"], business_name)
     try:
         result = await synthesize(text, voice, speed=1.0, pause_s=0.35)
