@@ -95,7 +95,7 @@ jobs:
           KNOWN: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
         run: |
           install -d -m 700 "$HOME/.ssh"
-          printf '%s\\n' "$KNOWN" > "$HOME/.ssh/known_hosts"
+          printf '%s\n' "$KNOWN" > "$HOME/.ssh/known_hosts"
           chmod 600 "$HOME/.ssh/known_hosts"
       - name: Conferir backend e executor sem reiniciar serviços
         env:
