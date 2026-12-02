@@ -26,6 +26,7 @@ async def get_radio_clock_config(business_id):
         "voice": (row.get("voice") or "").strip(),
         "sound": row.get("sound", "classic"),
         "volume": max(0, min(100, int(row.get("volume", 25)))),
+        "interval_songs": max(1, min(50, int(row.get("interval_songs", 3) or 3))),
         "announcement_template": row.get("announcement_template") or DEFAULT_ANNOUNCEMENT_TEMPLATE,
     }
 
@@ -33,6 +34,51 @@ async def get_radio_clock_config(business_id):
 async def get_business_name(business_id):
     business = await db.businesses.find_one({"id": business_id}, {"_id": 0, "name": 1}) or {}
     return business.get("name") or "seu estabelecimento"
+async def prepare_radio_clock_pcm(business_id):
+    """Gera a hora certa no instante em que a peça entra na programação."""
+    settings = await get_radio_clock_config(business_id)
+    if not settings["enabled"] or not settings["voice"].startswith("profile:"):
+        return None
+    target = local_now().replace(second=0, microsecond=0)
+    business_name = await get_business_name(business_id)
+    rendered_text = clock_announcement_text(target, settings["announcement_template"], business_name)
+    cache_key = hashlib.sha256(
+        f"{business_id}|{target.isoformat()}|{settings['voice']}|{TEMPLATE_VERSION}|{rendered_text}".encode()
+    ).hexdigest()
+    cached = await db.radio_clock_cache.find_one({"cache_key": cache_key}, {"_id": 0})
+    speech_mp3 = None
+    if cached and cached.get("file_id"):
+        file_doc = await db.files.find_one(
+            {"id": cached["file_id"], "is_deleted": {"$ne": True}}, {"_id": 0}
+        )
+        if file_doc:
+            speech_mp3, _ = await read_file(file_doc)
+    if not speech_mp3:
+        result = await synthesize(rendered_text, settings["voice"], speed=1.0, pause_s=0.35)
+        speech_mp3 = result["audio"]
+        stored = await store_file(
+            "radio_clock_audio", speech_mp3, "audio/mpeg", "mp3",
+            f"relogio-falado-{target.strftime('%Y%m%d-%H%M')}.mp3", business_id, None,
+        )
+        await db.radio_clock_cache.update_one(
+            {"cache_key": cache_key},
+            {"$set": {
+                "business_id": business_id, "target_at": target.isoformat(),
+                "voice": settings["voice"], "file_id": stored["id"],
+                "template_version": TEMPLATE_VERSION, "updated_at": now_iso(),
+            }, "$setOnInsert": {"id": new_id(), "cache_key": cache_key, "created_at": now_iso()}},
+            upsert=True,
+        )
+        await record_usage(
+            business_id, result["provider"], result["chars"], result["cost_usd"], kind="radio_clock"
+        )
+    speech_pcm = await decode_to_pcm(speech_mp3)
+    if not speech_pcm:
+        raise RuntimeError("A locução do relógio gerou áudio PCM vazio.")
+    cue = classic_tick_pcm(settings["volume"]) if settings["sound"] == "classic" and settings["volume"] else b""
+    return cue + speech_pcm
+
+
 FADE_SECONDS = 1.5
 PREPARE_AHEAD_SECONDS = 300
 
@@ -253,6 +299,12 @@ async def save_radio_clock_settings(business_id: str, body: dict, user=Depends(s
     except (TypeError, ValueError):
         raise HTTPException(400, "Volume inválido")
     template = body.get("announcement_template") or DEFAULT_ANNOUNCEMENT_TEMPLATE
+    try:
+        interval_songs = int(body.get("interval_songs", 3))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Intervalo de músicas inválido")
+    if not 1 <= interval_songs <= 50:
+        raise HTTPException(400, "O intervalo deve ser de 1 a 50 músicas")
     if not isinstance(enabled, bool):
         raise HTTPException(400, "Ativação inválida")
     if voice and not voice.startswith("profile:"):
@@ -267,7 +319,8 @@ async def save_radio_clock_settings(business_id: str, body: dict, user=Depends(s
         raise HTTPException(400, "O texto personalizado precisa conter o marcador {hora}")
     doc = {
         "business_id": business_id, "enabled": enabled, "voice": voice,
-        "sound": sound, "volume": volume, "announcement_template": template.strip(),
+        "sound": sound, "volume": volume, "interval_songs": interval_songs,
+        "announcement_template": template.strip(),
         "updated_at": now_iso(), "updated_by": user["id"],
     }
     await db.radio_clock_settings.update_one(
@@ -289,9 +342,9 @@ async def radio_clock_status(business_id: str, user=Depends(staff)):
         "sound": settings["sound"],
         "volume": settings["volume"],
         "announcement_template": settings["announcement_template"],
-        "next_boundary": next_clock_boundary(local_now()).isoformat(),
+        "interval_songs": settings["interval_songs"],
         "timezone": "America/Sao_Paulo",
-        "schedule": "00 e 30 minutos",
+        "schedule": "Antes dos blocos de anúncios, conforme intervalo de músicas",
     }
 
 
