@@ -461,7 +461,11 @@ class PublicAdMixGainTests(unittest.TestCase):
         self.assertEqual(test_namespace["PUBLIC_AD_VOICE_GAIN"], 1.05)
         self.assertEqual(test_namespace["PUBLIC_AD_BACKGROUND_GAIN"], 0.042)
         mix_filter = public_ad_mix_filter()
+        self.assertIn("loudnorm=I=-16:TP=-1.5:LRA=11", mix_filter)
         self.assertIn("volume=1.050[voice]", mix_filter)
         self.assertIn("volume=0.042[bed]", mix_filter)
+        voice_chain, bed_chain = mix_filter.split(";")
+        self.assertIn("loudnorm=", voice_chain)
+        self.assertNotIn("loudnorm=", bed_chain)
         self.assertIn("normalize=0[mix]", mix_filter)
 
