@@ -25,6 +25,14 @@ class RadioClockPolicyTests(unittest.TestCase):
         self.assertIn("meia-noite", midnight)
         self.assertIn("meio-dia", noon)
 
+    def test_speaks_the_exact_minute_not_only_half_hour_boundaries(self):
+        fake = SimpleNamespace(num2words=lambda n, lang: {
+            14: "quatorze", 19: "dezenove"
+        }[n])
+        with patch.dict("sys.modules", {"num2words": fake}):
+            text = clock_announcement_text(datetime(2026, 12, 2, 14, 19, tzinfo=TZ))
+        self.assertIn("quatorze horas e dezenove minutos", text)
+
     def test_half_hour_includes_minutes(self):
         fake = SimpleNamespace(num2words=lambda n, lang: {
             10: "dez", 30: "trinta"
