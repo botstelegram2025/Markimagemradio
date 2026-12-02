@@ -13,6 +13,7 @@ from continuous_audio import (
     advertisement_pcm_filters,
     source_loudness_pcm_filters,
     crossfade_pcm,
+    crossfade_pcm_frame,
 )
 
 
@@ -65,6 +66,24 @@ class ContinuousAudioPolicyTests(unittest.TestCase):
         last = struct.unpack("<h", combined[-2:])[0]
         self.assertGreater(first, 0)
         self.assertLess(last, 0)
+
+    def test_crossfade_frame_gain_progresses_across_the_entire_window(self):
+        sample_count = PCM_FRAME_BYTES // SAMPLE_WIDTH_BYTES
+        current = struct.pack("<" + "h" * sample_count, *([12000] * sample_count))
+        following = struct.pack("<" + "h" * sample_count, *([-12000] * sample_count))
+        total_frames = 4
+        mixed_frames = [
+            crossfade_pcm_frame(current, following, index, total_frames)
+            for index in range(total_frames)
+        ]
+        first = struct.unpack("<h", mixed_frames[0][:2])[0]
+        end_first = struct.unpack("<h", mixed_frames[0][-2:])[0]
+        start_second = struct.unpack("<h", mixed_frames[1][:2])[0]
+        end_last = struct.unpack("<h", mixed_frames[-1][-2:])[0]
+        self.assertEqual(first, 12000)
+        self.assertGreater(end_first, start_second)
+        self.assertGreater(start_second, -12000)
+        self.assertEqual(end_last, -12000)
 
     def test_zero_duration_crossfade_preserves_both_sources(self):
         current = bytes(PCM_FRAME_BYTES * 2)
