@@ -16,12 +16,18 @@ PCM_FRAME_SECONDS = 0.02
 PCM_FRAME_BYTES = int(PCM_BYTES_PER_SECOND * PCM_FRAME_SECONDS)
 MP3_BITRATE = "96k"
 MP3_OUTPUT_READ_BYTES = 4 * 1024
-AD_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.0:LRA=11"
+SOURCE_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+AD_LOUDNESS_FILTER = SOURCE_LOUDNESS_FILTER
 
 
 def advertisement_pcm_filters():
-    """Bring ads to a consistent broadcast loudness with a true-peak ceiling."""
+    """Bring ads to consistent broadcast loudness with a true-peak ceiling."""
     return AD_LOUDNESS_FILTER
+
+
+def source_loudness_pcm_filters():
+    """Normalize program material to -16 LUFS with a -1.5 dBTP ceiling."""
+    return SOURCE_LOUDNESS_FILTER
 
 
 def music_pcm_filters(duration_seconds):
@@ -47,21 +53,21 @@ def ffmpeg_executable():
     return shutil.which("ffmpeg")
 
 
-async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, duration_seconds=None) -> bytes:
+async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, duration_seconds=None, normalize=True) -> bytes:
     """Decode one source into canonical 48 kHz, stereo, signed 16-bit PCM."""
     ffmpeg = ffmpeg_executable()
     if not ffmpeg:
         raise RuntimeError("FFmpeg não está instalado; não é possível preparar o áudio PCM.")
 
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0"]
-    filters = []
+    filters = [source_loudness_pcm_filters()] if normalize else []
     if music:
         audio_filter, playback_duration = music_pcm_filters(duration_seconds)
         if audio_filter:
             filters.append(audio_filter)
         if playback_duration:
             command += ["-t", f"{playback_duration:.3f}"]
-    elif advertisement:
+    elif advertisement and not normalize:
         filters.append(advertisement_pcm_filters())
     if filters:
         command += ["-af", ",".join(filters)]
