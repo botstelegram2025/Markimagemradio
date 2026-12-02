@@ -41,6 +41,104 @@ function Categories() {
   );
 }
 
+function RadioClockSettings() {
+  const [businesses, setBusinesses] = useState([]);
+  const [businessId, setBusinessId] = useState("");
+  const [config, setConfig] = useState(null);
+  const [voices, setVoices] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const defaultTemplate = "Atenção! Você está ouvindo a rádio de {nome_estabelecimento}. Agora são {hora}. Acompanhe nossa programação e fique ligado nas novidades!";
+  useEffect(() => {
+    api.get("/admin/clients").then((r) => {
+      const rows = Array.isArray(r.data) ? r.data : (r.data?.clients || r.data?.businesses || []);
+      setBusinesses(rows);
+      if (rows.length) setBusinessId(rows[0].id);
+    }).catch((e) => toast.error(errMsg(e)));
+    api.get("/admin/tts/voices").then((r) => {
+      setVoices((r.data.voices || []).filter((v) => v.provider === "elevenlabs" && v.ready));
+    }).catch(() => setVoices([]));
+  }, []);
+  const loadConfig = useCallback(async () => {
+    if (!businessId) { setConfig(null); return; }
+    setLoading(true);
+    try {
+      const { data } = await api.get("/admin/radio-clock/settings", { params: { business_id: businessId } });
+      setConfig({ ...data, announcement_template: data.announcement_template || defaultTemplate });
+    } catch (e) {
+      toast.error(errMsg(e));
+      setConfig(null);
+    } finally { setLoading(false); }
+  }, [businessId]);
+  useEffect(() => { loadConfig(); }, [loadConfig]);
+  const set = (key) => (e) => setConfig((current) => ({ ...current, [key]: e?.target ? e.target.value : e }));
+  const save = async () => {
+    setSaving(true);
+    try {
+      const body = { ...config, volume: Number(config.volume ?? 25) };
+      const { data } = await api.put("/admin/radio-clock/settings", body, { params: { business_id: businessId } });
+      setConfig(data);
+      toast.success("Relógio falado salvo para este estabelecimento.");
+    } catch (e) { toast.error(errMsg(e)); }
+    finally { setSaving(false); }
+  };
+  const test = async () => {
+    let objectUrl = null;
+    try {
+      const { data } = await api.post("/admin/radio-clock/test", {}, { params: { business_id: businessId }, responseType: "blob" });
+      objectUrl = URL.createObjectURL(data);
+      const player = new Audio(objectUrl);
+      player.onended = () => URL.revokeObjectURL(objectUrl);
+      await player.play();
+    } catch (e) {
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      toast.error(errMsg(e, "Não foi possível reproduzir o teste do relógio."));
+    }
+  };
+  return (
+    <Panel title="Relógio Falado — configuração por rádio" testid="settings-radio-clock">
+      <div className="space-y-4">
+        <p className="text-sm text-slate-500">Cada estabelecimento possui ativação, voz, efeito e texto independentes. O relógio anuncia nos minutos 00 e 30, no horário de Brasília.</p>
+        <Field label="Estabelecimento">
+          <NativeSelect testid="radio-clock-business" value={businessId} onChange={setBusinessId}>
+            <option value="">Selecione um estabelecimento</option>
+            {businesses.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
+          </NativeSelect>
+        </Field>
+        {!businessId ? <p className="text-sm text-slate-500">Nenhum estabelecimento disponível.</p> : loading || !config ? <Loading /> : <>
+          <label className="flex items-center gap-3 text-sm">
+            <Switch data-testid="settings-radio-clock-enabled" checked={!!config.enabled} onCheckedChange={set("enabled")} />
+            Ativar anúncio automático da hora certa nesta rádio
+          </label>
+          <Field label="Voz clonada da locução">
+            <NativeSelect testid="settings-radio-clock-voice" value={config.voice || ""} onChange={set("voice")}>
+              <option value="">Selecione uma voz clonada</option>
+              {voices.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
+            </NativeSelect>
+          </Field>
+          <Field label="Efeito sonoro antes da locução">
+            <NativeSelect testid="settings-radio-clock-sound" value={config.sound || "classic"} onChange={set("sound")}>
+              <option value="classic">Relógio clássico — tic-tac tradicional</option>
+              <option value="none">Sem efeito sonoro</option>
+            </NativeSelect>
+          </Field>
+          <Field label="Volume do tic-tac (0 a 100)">
+            <Input data-testid="settings-radio-clock-volume" type="number" min="0" max="100" value={config.volume ?? 25} onChange={set("volume")} />
+          </Field>
+          <Field label="Texto personalizado da locução" hint="Use {nome_estabelecimento} para inserir o nome da rádio e {hora} para inserir o horário por extenso. O marcador {hora} é obrigatório.">
+            <textarea data-testid="settings-radio-clock-template" className="w-full min-h-28 rounded-md border border-input bg-background px-3 py-2 text-sm" maxLength={1000} value={config.announcement_template || defaultTemplate} onChange={set("announcement_template")} />
+          </Field>
+          <div className="flex flex-wrap gap-2">
+            <Button data-testid="settings-radio-clock-save" disabled={saving || !config.voice} onClick={save}>{saving ? "Salvando..." : "Salvar configuração desta rádio"}</Button>
+            <Button variant="secondary" data-testid="settings-radio-clock-test" disabled={!config.voice || !voices.length} onClick={test}>Testar locução</Button>
+          </div>
+          <p className="text-xs text-slate-500">Salve as alterações antes de testar. A música será suavemente reduzida e retomada do mesmo ponto após a locução.</p>
+        </>}
+      </div>
+    </Panel>
+  );
+}
+
 export default function SettingsPage() {
   const [s, setS] = useState(null);
   const [voiceOptions, setVoiceOptions] = useState([]);
@@ -162,68 +260,7 @@ export default function SettingsPage() {
             <Field label="Limite mensal de caracteres por cliente (controle de custo)"><Input type="number" value={s.tts_monthly_char_limit_per_client} onChange={set("tts_monthly_char_limit_per_client")} /></Field>
           </div>
         </Panel>
-        <Panel title="Relógio Falado" testid="settings-radio-clock">
-          <div className="space-y-4">
-            <label className="flex items-center gap-3 text-sm">
-              <Switch
-                data-testid="settings-radio-clock-enabled"
-                checked={!!s.radio_clock_enabled}
-                onCheckedChange={set("radio_clock_enabled")}
-              />
-              Ativar anúncio automático da hora certa
-            </label>
-            <Field label="Voz clonada da locução">
-              <NativeSelect
-                testid="settings-radio-clock-voice"
-                value={s.radio_clock_voice || ""}
-                onChange={set("radio_clock_voice")}
-              >
-                <option value="">Selecione uma voz clonada</option>
-                {voiceOptions.map((voice) => (
-                  <option key={voice.id} value={voice.id}>{voice.label}</option>
-                ))}
-              </NativeSelect>
-            </Field>
-            <Field label="Efeito sonoro antes da locução">
-              <NativeSelect
-                testid="settings-radio-clock-sound"
-                value={s.radio_clock_sound || "classic"}
-                onChange={set("radio_clock_sound")}
-              >
-                <option value="classic">Relógio clássico — tic-tac tradicional</option>
-                <option value="none">Sem efeito sonoro</option>
-              </NativeSelect>
-            </Field>
-            <Field label="Volume do tic-tac (0 a 100)">
-              <Input
-                data-testid="settings-radio-clock-volume"
-                type="number"
-                min="0"
-                max="100"
-                value={s.radio_clock_volume ?? 25}
-                onChange={set("radio_clock_volume")}
-              />
-            </Field>
-            <p className="text-xs text-slate-500">
-              A locução será preparada antecipadamente e inserida na transmissão central
-              nos minutos 00 e 30, no horário de Brasília. A música será suavemente reduzida
-              e retomada do mesmo ponto após o anúncio.
-            </p>
-            <Button
-              variant="secondary"
-              data-testid="settings-radio-clock-test"
-              disabled={!s.radio_clock_voice || !voiceOptions.length}
-              onClick={testRadioClock}
-            >
-              Testar voz cadastrada
-            </Button>
-            {!voiceOptions.length && (
-              <p className="text-xs text-amber-600">
-                Nenhuma voz clonada pronta foi encontrada. Verifique o cadastro da voz e a chave ElevenLabs.
-              </p>
-            )}
-          </div>
-        </Panel>
+        <RadioClockSettings />
         <Panel title="Inadimplência e validade">
           <div className="space-y-4">
             <Field label="Período de tolerância (dias)"><Input data-testid="settings-grace-days" type="number" value={s.grace_days} onChange={set("grace_days")} /></Field>
