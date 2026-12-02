@@ -374,7 +374,7 @@ async def next_radio_jingle(state, business_id):
     }
 
 
-async def advance(business_id, allow_recent_fallback=False):
+async def advance(business_id, allow_recent_fallback=False, previous_item=None):
     dt = local_now()
     rules = await get_rules(business_id)
     interval = radio_ad_interval_settings(rules)
@@ -394,7 +394,7 @@ async def advance(business_id, allow_recent_fallback=False):
         state["sequence_version"] = "music_ad_interval_v3"
 
     item = None
-    previous_item = state.get("current") or {}
+    previous_item = previous_item if previous_item is not None else (state.get("current") or {})
     previous_type = previous_item.get("type")
 
     if previous_type == "music":
@@ -1338,7 +1338,7 @@ class PublicRadioBroadcaster:
     async def prepare_next_audio(self, current_item):
         """Select and fully decode the next item while the current item is on air."""
         try:
-            next_item = await advance(self.business_id, allow_recent_fallback=True)
+            next_item = await advance(self.business_id, allow_recent_fallback=True, previous_item=current_item)
             if not next_item:
                 return None
             if next_item.get("type") == "radio_clock":
