@@ -1,4 +1,5 @@
 import unittest
+import struct
 
 from continuous_audio import (
     CHANNELS,
@@ -11,6 +12,7 @@ from continuous_audio import (
     music_pcm_filters,
     advertisement_pcm_filters,
     source_loudness_pcm_filters,
+    crossfade_pcm,
 )
 
 
@@ -51,6 +53,25 @@ class ContinuousAudioPolicyTests(unittest.TestCase):
         self.assertEqual(PCM_FRAME_BYTES, 3_840)
         self.assertEqual(PCM_FRAME_BYTES % (CHANNELS * SAMPLE_WIDTH_BYTES), 0)
 
+
+    def test_crossfade_blends_overlap_and_returns_unplayed_next_audio(self):
+        samples = PCM_FRAME_BYTES // SAMPLE_WIDTH_BYTES * 3
+        current = struct.pack("<" + "h" * samples, *([12000] * samples))
+        following = struct.pack("<" + "h" * samples, *([-12000] * samples))
+        combined, remaining = crossfade_pcm(current, following, 0.04)
+        self.assertEqual(len(combined), len(current))
+        self.assertEqual(len(remaining), len(following) - int(0.04 * PCM_BYTES_PER_SECOND))
+        first = struct.unpack("<h", combined[-int(0.04 * PCM_BYTES_PER_SECOND):][:2])[0]
+        last = struct.unpack("<h", combined[-2:])[0]
+        self.assertGreater(first, 0)
+        self.assertLess(last, 0)
+
+    def test_zero_duration_crossfade_preserves_both_sources(self):
+        current = bytes(PCM_FRAME_BYTES * 2)
+        following = bytes([1]) * (PCM_FRAME_BYTES * 2)
+        combined, remaining = crossfade_pcm(current, following, 0)
+        self.assertEqual(combined, current)
+        self.assertEqual(remaining, following)
 
 if __name__ == "__main__":
     unittest.main()
