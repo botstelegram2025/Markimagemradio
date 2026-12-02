@@ -141,29 +141,14 @@ function RadioClockSettings() {
 
 export default function SettingsPage() {
   const [s, setS] = useState(null);
-  const [voiceOptions, setVoiceOptions] = useState([]);
   const [driveServiceAccount, setDriveServiceAccount] = useState(null);
   const [driveServiceAccountJson, setDriveServiceAccountJson] = useState("");
   const [driveServiceAccountBusy, setDriveServiceAccountBusy] = useState(false);
   const load = useCallback(() => api.get("/admin/settings").then((r) => setS(r.data)), []);
   useEffect(() => {
     load();
-    api.get("/admin/tts/voices").then((r) => {
-      const ready = (r.data.voices || []).filter((v) => v.provider === "elevenlabs" && v.ready);
-      setVoiceOptions(ready);
-      if (ready.length) {
-        setS((current) => current && !current.radio_clock_voice
-          ? { ...current, radio_clock_voice: ready[0].id }
-          : current);
-      }
-    }).catch(() => setVoiceOptions([]));
     api.get("/admin/music/drive/service-account/status").then((r) => setDriveServiceAccount(r.data)).catch(() => setDriveServiceAccount(null));
   }, [load]);
-  useEffect(() => {
-    if (s && !s.radio_clock_voice && voiceOptions.length) {
-      setS({ ...s, radio_clock_voice: voiceOptions[0].id });
-    }
-  }, [s, voiceOptions]);
   if (!s) return <Loading />;
   const set = (k) => (e) => setS({ ...s, [k]: e?.target ? e.target.value : e });
   const save = async () => {
