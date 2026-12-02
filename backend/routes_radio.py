@@ -1335,9 +1335,11 @@ class PublicRadioBroadcaster:
                 )
         return audio_data
 
-    async def prepare_next_audio(self, current_item):
-        """Select and fully decode the next item while the current item is on air."""
+    async def prepare_next_audio(self, current_item, ready_event=None):
+        """Select the next item only after the current piece has finished."""
         try:
+            if ready_event is not None:
+                await ready_event.wait()
             next_item = await advance(self.business_id, allow_recent_fallback=True, previous_item=current_item)
             if not next_item:
                 return None
@@ -1409,15 +1411,19 @@ class PublicRadioBroadcaster:
                             await asyncio.gather(self.prefetch_task, return_exceptions=True)
                         self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
-                    next_task = asyncio.create_task(self.prepare_next_audio(item))
+                    next_ready = asyncio.Event()
+                    next_task = asyncio.create_task(self.prepare_next_audio(item, ready_event=next_ready))
                     try:
                         await encoder.write_pcm(pcm_data)
+                        if item.get("type") == "music":
+                            await complete_music_playback(item, self.business_id)
                     except BaseException:
                         next_task.cancel()
                         await asyncio.gather(next_task, return_exceptions=True)
                         raise
-                    if item.get("type") == "music":
-                        await complete_music_playback(item, self.business_id)
+                    finally:
+                        # A contagem e a seleção do próximo item só começam após o fim real da peça.
+                        next_ready.set()
 
                     try:
                         prepared = await next_task
