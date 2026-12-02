@@ -45,6 +45,19 @@ class RadioClockPolicyTests(unittest.TestCase):
         self.assertIn("trinta minutos", text)
         self.assertIn("MarkImagem Rádio", text)
 
+    def test_personalized_announcement_replaces_station_and_time_placeholders(self):
+        fake = SimpleNamespace(num2words=lambda n, lang: {
+            10: "dez", 30: "trinta"
+        }[n])
+        target = datetime(2026, 11, 30, 10, 30, tzinfo=TZ)
+        with patch.dict("sys.modules", {"num2words": fake}):
+            text = clock_announcement_text(
+                target,
+                "Você está ouvindo {nome_estabelecimento}. Agora são {hora}.",
+                "Super Aliança",
+            )
+        self.assertEqual(text, "Você está ouvindo Super Aliança. Agora são dez horas e trinta minutos.")
+
     def test_classic_tick_tock_has_two_seconds_of_stereo_pcm(self):
         audio = classic_tick_pcm(25)
         self.assertEqual(len(audio), 48_000 * 2 * 2 * 2)
