@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
-from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 from radio_clock_policy import should_insert_clock_before_break
 
@@ -1486,36 +1486,36 @@ class PublicRadioBroadcaster:
                             await asyncio.gather(self.prefetch_task, return_exceptions=True)
                         self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
-                    next_ready = asyncio.Event()
-                    next_task = asyncio.create_task(self.prepare_next_audio(item, ready_event=next_ready))
-                    try:
-                        await encoder.write_pcm(pcm_data)
-                        if item.get("type") == "music":
-                            # Libera a preparação da próxima peça imediatamente ao fim do áudio.
-                            # Métricas e manutenção do histórico rodam fora do caminho crítico.
-                            next_ready.set()
-                            self._schedule_music_completion(item)
-                    except BaseException:
-                        next_task.cancel()
-                        await asyncio.gather(next_task, return_exceptions=True)
-                        raise
-                    finally:
-                        # A seleção continua condicionada ao término real da peça.
-                        next_ready.set()
-
+                    # Prepare the following item before emitting the current PCM buffer.
+                    # This lets the encoder receive a single continuous, crossfaded timeline.
+                    next_task = asyncio.create_task(self.prepare_next_audio(item))
                     try:
                         prepared = await next_task
                     except Exception as exc:
-                        await log_error(
-                            "public_radio_next_item_prepare",
-                            f"{self.business_id}: {exc}",
-                            business_id=self.business_id,
-                        )
+                        await log_error("public_radio_next_item_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
                         prepared = None
 
                     if prepared:
-                        item, pcm_data = prepared
+                        next_item, next_pcm = prepared
+                        overlap_seconds = 0.0
+                        current_type = item.get("type")
+                        next_type = next_item.get("type")
+                        if current_type == "music" and next_type == "music":
+                            overlap_seconds = 1.5
+                        elif current_type == "music" and next_type == "radio_clock":
+                            overlap_seconds = 1.0
+                        elif current_type == "ad" and next_type == "music":
+                            overlap_seconds = 1.2
+                        if next_pcm and overlap_seconds:
+                            pcm_data, next_pcm = crossfade_pcm(pcm_data, next_pcm, overlap_seconds)
+                        await encoder.write_pcm(pcm_data)
+                        if item.get("type") == "music":
+                            self._schedule_music_completion(item)
+                        item, pcm_data = next_item, next_pcm
                     else:
+                        await encoder.write_pcm(pcm_data)
+                        if item.get("type") == "music":
+                            self._schedule_music_completion(item)
                         item = await advance(self.business_id, allow_recent_fallback=True)
                         pcm_data = None
                 except HTTPException as exc:
