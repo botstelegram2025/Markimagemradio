@@ -1,21 +1,7 @@
 """Pure helpers for the MarkImagem spoken clock; safe to unit-test without app services."""
 import math
 import struct
-from datetime import timedelta
-
 from continuous_audio import SAMPLE_RATE
-
-
-def next_clock_boundary(dt):
-    """Return the next Brasília half-hour boundary strictly after dt."""
-    base = dt.replace(second=0, microsecond=0)
-    if dt.minute < 30:
-        target = base.replace(minute=30)
-    else:
-        target = base.replace(minute=0) + timedelta(hours=1)
-    if target <= dt:
-        target += timedelta(minutes=30)
-    return target
 
 
 def clock_time_text(target):
@@ -32,6 +18,8 @@ def clock_time_text(target):
 
     if target.minute == 0:
         time_text = hour_text
+    elif target.minute == 1:
+        time_text = f"{hour_text} e um minuto"
     else:
         time_text = f"{hour_text} e {minute} minutos"
     return time_text
@@ -41,7 +29,7 @@ def clock_announcement_text(target, template=None, business_name="MarkImagem Rá
     time_text = clock_time_text(target)
     if template:
         return template.replace("{nome_estabelecimento}", business_name).replace("{hora}", time_text)
-    verb = "é" if target.minute == 0 and target.hour in (0, 1, 12) else "são"
+    verb = "é" if target.hour in (0, 1, 12) else "são"
     return (
         f"Atenção! Está na hora certa na {business_name}. "
         f"Agora {verb} exatamente {time_text}!"
@@ -67,12 +55,11 @@ def classic_tick_pcm(volume=25):
     return struct.pack("<" + "h" * len(samples), *samples)
 
 
-def scale_pcm(data, gain):
-    if gain >= 0.999:
-        return data
-    if gain <= 0:
-        return bytes(len(data))
-    usable = len(data) - (len(data) % 2)
-    values = struct.unpack("<" + "h" * (usable // 2), data[:usable])
-    scaled = struct.pack("<" + "h" * len(values), *(int(value * gain) for value in values))
-    return scaled + data[usable:]
+def should_insert_clock_before_break(songs_completed, interval_songs, enabled, has_ad_break, voice_ready):
+    """Only enqueue the clock at a real commercial break after the configured songs."""
+    try:
+        interval = max(1, min(50, int(interval_songs)))
+        completed = max(0, int(songs_completed))
+    except (TypeError, ValueError):
+        return False
+    return bool(enabled and voice_ready and has_ad_break and completed >= interval)
