@@ -1357,8 +1357,8 @@ class PublicRadioBroadcaster:
                 raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
             return next_item, next_pcm
         finally:
-            # advance() persists the next item early so its media can be prepared.
-            # Keep the currently audible item as the public status until its PCM ends.
+            # Keep the currently audible item as the public status while the next
+            # item is selected only after this item's PCM has finished.
             state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
             state["current"] = current_item
             state["updated_at"] = now_iso()
