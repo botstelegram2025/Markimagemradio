@@ -18,13 +18,21 @@ DEFAULT_ANNOUNCEMENT_TEMPLATE = "Atenção! Você está ouvindo a rádio de {nom
 
 async def get_radio_clock_config(business_id):
     row = await db.radio_clock_settings.find_one({"business_id": business_id}, {"_id": 0}) or {}
+    try:
+        volume = int(row.get("volume", 25))
+    except (TypeError, ValueError):
+        volume = 25
+    try:
+        interval_songs = int(row.get("interval_songs", 3))
+    except (TypeError, ValueError):
+        interval_songs = 3
     return {
         "business_id": business_id,
         "enabled": bool(row.get("enabled", False)),
         "voice": (row.get("voice") or "").strip(),
         "sound": row.get("sound", "classic"),
-        "volume": max(0, min(100, int(row.get("volume", 25)))),
-        "interval_songs": max(1, min(50, int(row.get("interval_songs", 3) or 3))),
+        "volume": max(0, min(100, volume)),
+        "interval_songs": max(1, min(50, interval_songs)),
         "announcement_template": row.get("announcement_template") or DEFAULT_ANNOUNCEMENT_TEMPLATE,
     }
 
