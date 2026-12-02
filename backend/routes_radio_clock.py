@@ -77,10 +77,6 @@ async def prepare_radio_clock_pcm(business_id):
     return cue + speech_pcm
 
 
-FADE_SECONDS = 1.5
-PREPARE_AHEAD_SECONDS = 300
-
-
 
 @router.get("/admin/radio-clock/settings")
 async def radio_clock_settings(business_id: str, user=Depends(staff)):
