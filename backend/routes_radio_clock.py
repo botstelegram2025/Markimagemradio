@@ -40,12 +40,12 @@ async def get_radio_clock_config(business_id):
 async def get_business_name(business_id):
     business = await db.businesses.find_one({"id": business_id}, {"_id": 0, "name": 1}) or {}
     return business.get("name") or "seu estabelecimento"
-async def prepare_radio_clock_pcm(business_id):
-    """Gera a hora certa no instante em que a peça entra na programação."""
+async def prepare_radio_clock_pcm(business_id, target_at=None):
+    """Gera a hora certa para o minuto previsto de entrada na programação."""
     settings = await get_radio_clock_config(business_id)
     if not settings["enabled"] or not settings["voice"].startswith("profile:"):
         return None
-    target = local_now().replace(second=0, microsecond=0)
+    target = (target_at or local_now()).replace(second=0, microsecond=0)
     business_name = await get_business_name(business_id)
     rendered_text = clock_announcement_text(target, settings["announcement_template"], business_name)
     cache_key = hashlib.sha256(
