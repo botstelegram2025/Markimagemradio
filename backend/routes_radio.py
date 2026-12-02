@@ -908,11 +908,11 @@ def public_ad_mix_filter():
     )
 
 
-def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
-    """Mix the voice with a quiet background bed, returning the original voice on failure."""
+def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> tuple[bytes, bool]:
+    """Normalize the voice separately, preserve the bed gain, and report normalization state."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg or not voice_data or not background_data:
-        return voice_data
+        return voice_data, False
 
     with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
         root = Path(temp_dir)
