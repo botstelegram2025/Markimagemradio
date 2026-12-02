@@ -4,6 +4,9 @@ on:
   pull_request:
     branches:
       - main
+  push:
+    branches:
+      - feature/relogio-falado
   workflow_dispatch:
     inputs:
       authorize_production:
@@ -67,9 +70,59 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  preflight:
+    name: Verificar VPS sem publicar
+    if: github.event_name == 'workflow_dispatch'
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Validar credenciais de acesso
+        env:
+          HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          KEY: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+          KNOWN: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          test -n "$HOST" || { echo "Secret MARKIMAGEM_RADIO_HOST ausente"; exit 1; }
+          test -n "$USER" || { echo "Secret MARKIMAGEM_RADIO_USER ausente"; exit 1; }
+          test -n "$KEY" || { echo "Secret MARKIMAGEM_RADIO_SSH_PRIVATE_KEY ausente"; exit 1; }
+          test -n "$KNOWN" || { echo "Secret MARKIMAGEM_RADIO_KNOWN_HOSTS ausente"; exit 1; }
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.MARKIMAGEM_RADIO_SSH_PRIVATE_KEY }}
+      - name: Fixar identidade SSH do servidor
+        env:
+          KNOWN: ${{ secrets.MARKIMAGEM_RADIO_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\\n' "$KNOWN" > "$HOME/.ssh/known_hosts"
+          chmod 600 "$HOME/.ssh/known_hosts"
+      - name: Conferir backend e executor sem reiniciar serviços
+        env:
+          HOST: ${{ secrets.MARKIMAGEM_RADIO_HOST }}
+          USER: ${{ secrets.MARKIMAGEM_RADIO_USER }}
+          PORT: ${{ secrets.MARKIMAGEM_RADIO_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          PORT="${PORT:-22}"
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -p "$PORT" "$USER@$HOST" '
+            set -eu
+            APP="/opt/markimagemradio-novo"
+            test -d "$APP/.git"
+            test -d "$APP/backend"
+            test -x "$APP/.venv/bin/python"
+            test -x /usr/local/sbin/markimagemradio-backend-deploy
+            sudo -n -l /usr/local/sbin/markimagemradio-backend-deploy /tmp/markimagemradio-backend-deploy-preflight 0000000000000000000000000000000000000000
+            systemctl is-active --quiet markimagemradio-backend.service
+            curl -fsS --max-time 8 http://127.0.0.1:8101/openapi.json -o /dev/null
+            echo "Preflight aprovado: backend ativo, executor instalado e API respondendo. Nenhum arquivo ou serviço foi alterado."
+          '
+
   deploy:
     name: Publicar backend com backup e rollback
-    needs: validate
+    needs:
+      - validate
+      - preflight
     if: github.event_name == 'workflow_dispatch' && inputs.authorize_production == true && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
