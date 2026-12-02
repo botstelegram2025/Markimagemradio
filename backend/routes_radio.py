@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
 from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
-from routes_radio_clock import RadioClockScheduler
+from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 
 from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, File, Form
 from fastapi.responses import Response, StreamingResponse
@@ -397,25 +397,55 @@ async def advance(business_id, allow_recent_fallback=False):
     previous_type = previous_item.get("type")
 
     if previous_type == "music":
-        # A música recém-finalizada completa a contagem comercial.
+        # Só músicas concluídas entram na contagem do relógio e do intervalo comercial.
         state["songs_since_break"] = int(state.get("songs_since_break", 0) or 0) + 1
+        state["radio_clock_songs_count"] = int(state.get("radio_clock_songs_count", 0) or 0) + 1
         state["pending_ad_after_jingle"] = False
         ads = [] if rules.get("ads_paused") else await eligible_ads(business_id, dt)
         break_due = state["songs_since_break"] >= music_target and bool(ads)
         if break_due:
             state["ads_remaining_in_break"] = min(ads_target, len(ads))
+        clock_settings = await get_radio_clock_config(business_id)
+        clock_due = (
+            clock_settings["enabled"]
+            and clock_settings["voice"].startswith("profile:")
+            and state["radio_clock_songs_count"] >= clock_settings["interval_songs"]
+        )
+        if break_due and clock_due:
+            state["radio_clock_songs_count"] = 0
+            state["pending_radio_clock_break"] = True
+            item = ("radio_clock", {
+                "id": f"radio-clock-{business_id}-{dt.strftime('%Y%m%d%H%M%S')}",
+                "title": "Hora certa", "artist": "Relógio Falado", "duration": 0,
+            })
+        else:
+            jingle_settings = await get_radio_jingle_settings(business_id)
+            active_jingles = await get_active_radio_jingles(business_id)
+            if jingle_settings["enabled"] and due_radio_jingles(state, active_jingles):
+                jingle = await next_radio_jingle(state, business_id)
+                if jingle:
+                    item = ("jingle", jingle)
+                    state["pending_ad_after_jingle"] = bool(break_due)
+            if not item and break_due:
+                ad = select_next_ad(state, ads)
+                if ad:
+                    item = ("ad", ad)
+                    state["ads_remaining_in_break"] = max(0, int(state.get("ads_remaining_in_break", 1)) - 1)
+                    if state["ads_remaining_in_break"] == 0:
+                        state["songs_since_break"] = 0
 
+    elif previous_type == "radio_clock" and state.get("pending_radio_clock_break"):
+        state["pending_radio_clock_break"] = False
         jingle_settings = await get_radio_jingle_settings(business_id)
         active_jingles = await get_active_radio_jingles(business_id)
         if jingle_settings["enabled"] and due_radio_jingles(state, active_jingles):
             jingle = await next_radio_jingle(state, business_id)
             if jingle:
                 item = ("jingle", jingle)
-                state["pending_ad_after_jingle"] = bool(break_due)
-
-        # Sem vinheta pendente, inicia o intervalo de anúncios imediatamente.
-        if not item and break_due:
-            ad = select_next_ad(state, ads)
+                state["pending_ad_after_jingle"] = True
+        if not item and not rules.get("ads_paused"):
+            ads = await eligible_ads(business_id, dt)
+            ad = select_next_ad(state, ads) if ads else None
             if ad:
                 item = ("ad", ad)
                 state["ads_remaining_in_break"] = max(0, int(state.get("ads_remaining_in_break", 1)) - 1)
@@ -472,7 +502,12 @@ async def advance(business_id, allow_recent_fallback=False):
         return None
 
     kind, doc = item
-    if kind == "jingle":
+    if kind == "radio_clock":
+        out = {
+            "type": "radio_clock", "id": doc["id"], "title": doc["title"],
+            "artist": doc["artist"], "duration": 0, "media_url": None, "cover_url": None,
+        }
+    elif kind == "jingle":
         out = {
             "type": "jingle",
             "id": doc["id"],
@@ -1083,7 +1118,6 @@ class PublicRadioBroadcaster:
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
-        self.clock = None
 
     async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -1300,6 +1334,9 @@ class PublicRadioBroadcaster:
             next_item = await advance(self.business_id, allow_recent_fallback=True)
             if not next_item:
                 return None
+            if next_item.get("type") == "radio_clock":
+                # A hora é sintetizada somente quando a música anterior termina.
+                return next_item, None
             next_audio = await self.load_item_audio(next_item)
             next_pcm = await decode_to_pcm(
                 next_audio,
@@ -1324,9 +1361,6 @@ class PublicRadioBroadcaster:
         encoder = ContinuousMP3Encoder(self.broadcast)
         try:
             await encoder.start()
-            if self.clock is None:
-                self.clock = RadioClockScheduler(self.business_id)
-            await self.clock.start()
             item = await advance(self.business_id, allow_recent_fallback=True)
             pcm_data = None
             while not self.stopped:
@@ -1338,13 +1372,24 @@ class PublicRadioBroadcaster:
                         continue
 
                     if pcm_data is None:
-                        audio_data = await self.load_item_audio(item)
-                        pcm_data = await decode_to_pcm(
-                            audio_data,
-                            music=item.get("type") == "music",
-                            advertisement=item.get("type") == "ad",
-                            duration_seconds=item.get("duration"),
-                        )
+                        if item.get("type") == "radio_clock":
+                            # Sintetiza o horário depois que a música anterior terminou.
+                            try:
+                                pcm_data = await prepare_radio_clock_pcm(self.business_id)
+                            except Exception as exc:
+                                await log_error("radio_clock_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
+                                pcm_data = None
+                            if not pcm_data:
+                                item = await advance(self.business_id, allow_recent_fallback=True)
+                                continue
+                        else:
+                            audio_data = await self.load_item_audio(item)
+                            pcm_data = await decode_to_pcm(
+                                audio_data,
+                                music=item.get("type") == "music",
+                                advertisement=item.get("type") == "ad",
+                                duration_seconds=item.get("duration"),
+                            )
                     if not pcm_data:
                         raise RuntimeError("Não foi possível decodificar a peça para áudio PCM.")
 
@@ -1359,10 +1404,7 @@ class PublicRadioBroadcaster:
 
                     next_task = asyncio.create_task(self.prepare_next_audio(item))
                     try:
-                        await encoder.write_pcm(
-                            pcm_data,
-                            before_frame=self.clock.before_frame,
-                        )
+                        await encoder.write_pcm(pcm_data)
                     except BaseException:
                         next_task.cancel()
                         await asyncio.gather(next_task, return_exceptions=True)
