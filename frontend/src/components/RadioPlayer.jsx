@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import { Play, Pause, Loader2, Volume2, VolumeX, Wifi, WifiOff, Megaphone, Music2, Radio } from "lucide-react";
 import { Slider } from "@/components/ui/slider";
 import { useRadio } from "@/context/RadioContext";
@@ -37,7 +38,14 @@ export const PlayButton = ({ size = "lg" }) => {
 };
 
 export function PublicRadioPlayer({ stationName = "Rádio", logoUrl = null }) {
-  const { volume, setMasterVolume } = useRadio();
+  const { volume, setMasterVolume, play } = useRadio();
+
+  useEffect(() => {
+    // Attempt autoplay once when the public player mounts. Browsers may block
+    // audible autoplay; the existing play button remains the user fallback.
+    play();
+  }, [play]);
+
   return (
     <main className="min-h-screen w-full bg-[#080c13] text-white flex flex-col items-center justify-center px-6 py-10">
       <section className="w-full max-w-sm rounded-3xl border border-white/10 bg-[#0f1522] px-7 py-9 shadow-2xl">
