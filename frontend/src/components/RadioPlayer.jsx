@@ -41,9 +41,10 @@ export function PublicRadioPlayer({ stationName = "Rádio", logoUrl = null }) {
   const { volume, setMasterVolume, play } = useRadio();
 
   useEffect(() => {
-    // Attempt autoplay once when the public player mounts. Browsers may block
+    // Run after the provider has created the Audio element. Browsers may block
     // audible autoplay; the existing play button remains the user fallback.
-    play();
+    const timer = window.setTimeout(() => play(), 0);
+    return () => window.clearTimeout(timer);
   }, [play]);
 
   return (
