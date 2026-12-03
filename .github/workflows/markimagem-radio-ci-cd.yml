@@ -6,12 +6,14 @@ on:
       - main
       - feature/relogio-falado
       - feature/radio-stability-loudness
+      - feature/radio-gapless-crossfade
   push:
     branches:
       - main
       - feature/relogio-falado
       - feature/radio-stability-loudness
       - feature/radio-gapless-crossfade
+      - feature/public-radio-autoplay-live-resume
   workflow_dispatch:
     inputs:
       authorize_production:
