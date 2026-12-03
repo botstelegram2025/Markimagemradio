@@ -4,9 +4,13 @@ on:
   pull_request:
     branches:
       - main
+      - feature/relogio-falado
+      - feature/radio-stability-loudness
   push:
     branches:
       - feature/relogio-falado
+      - feature/radio-stability-loudness
+      - feature/radio-gapless-crossfade
   workflow_dispatch:
     inputs:
       authorize_production:

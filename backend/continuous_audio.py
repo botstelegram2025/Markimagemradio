@@ -16,12 +16,18 @@ PCM_FRAME_SECONDS = 0.02
 PCM_FRAME_BYTES = int(PCM_BYTES_PER_SECOND * PCM_FRAME_SECONDS)
 MP3_BITRATE = "96k"
 MP3_OUTPUT_READ_BYTES = 4 * 1024
-AD_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.0:LRA=11"
+SOURCE_LOUDNESS_FILTER = "loudnorm=I=-16:TP=-1.5:LRA=11"
+AD_LOUDNESS_FILTER = SOURCE_LOUDNESS_FILTER
 
 
 def advertisement_pcm_filters():
-    """Bring ads to a consistent broadcast loudness with a true-peak ceiling."""
+    """Bring ads to consistent broadcast loudness with a true-peak ceiling."""
     return AD_LOUDNESS_FILTER
+
+
+def source_loudness_pcm_filters():
+    """Normalize program material to -16 LUFS with a -1.5 dBTP ceiling."""
+    return SOURCE_LOUDNESS_FILTER
 
 
 def music_pcm_filters(duration_seconds):
@@ -47,22 +53,20 @@ def ffmpeg_executable():
     return shutil.which("ffmpeg")
 
 
-async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, duration_seconds=None) -> bytes:
+async def decode_to_pcm(audio_data: bytes, *, music=False, advertisement=False, duration_seconds=None, normalize=True) -> bytes:
     """Decode one source into canonical 48 kHz, stereo, signed 16-bit PCM."""
     ffmpeg = ffmpeg_executable()
     if not ffmpeg:
         raise RuntimeError("FFmpeg não está instalado; não é possível preparar o áudio PCM.")
 
     command = [ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-i", "pipe:0"]
-    filters = []
+    filters = [source_loudness_pcm_filters()] if normalize else []
     if music:
         audio_filter, playback_duration = music_pcm_filters(duration_seconds)
         if audio_filter:
             filters.append(audio_filter)
         if playback_duration:
             command += ["-t", f"{playback_duration:.3f}"]
-    elif advertisement:
-        filters.append(advertisement_pcm_filters())
     if filters:
         command += ["-af", ",".join(filters)]
     command += [
@@ -212,3 +216,47 @@ class ContinuousMP3Encoder:
                 self.reader_task.cancel()
                 await asyncio.gather(self.reader_task, return_exceptions=True)
             self.reader_task = None
+
+
+def crossfade_pcm_frame(current_frame: bytes, next_frame: bytes, frame_index: int, total_frames: int):
+    """Blend one PCM frame using its position in the complete crossfade window."""
+    import struct
+    if not current_frame or not next_frame or len(current_frame) != len(next_frame):
+        return current_frame
+    if total_frames <= 0:
+        return current_frame
+    samples_per_frame = len(current_frame) // SAMPLE_WIDTH_BYTES
+    left = struct.unpack("<" + "h" * samples_per_frame, current_frame)
+    right = struct.unpack("<" + "h" * samples_per_frame, next_frame)
+    total_samples = samples_per_frame * total_frames
+    denominator = max(1, total_samples - 1)
+    start_sample = max(0, frame_index) * samples_per_frame
+    mixed = []
+    for index, (a, b) in enumerate(zip(left, right)):
+        progress = min(1.0, (start_sample + index) / denominator)
+        value = round(a * (1.0 - progress) + b * progress)
+        mixed.append(max(-32768, min(32767, value)))
+    return struct.pack("<" + "h" * samples_per_frame, *mixed)
+
+
+def crossfade_pcm(current_pcm: bytes, next_pcm: bytes, duration_seconds: float):
+    """Blend the tail of one PCM source with the head of the next."""
+    import struct
+    if not current_pcm or not next_pcm:
+        return current_pcm or b"", next_pcm or b""
+    try:
+        duration = max(0.0, float(duration_seconds))
+    except (TypeError, ValueError):
+        duration = 0.0
+    overlap_bytes = int(duration * PCM_BYTES_PER_SECOND)
+    overlap_bytes -= overlap_bytes % PCM_FRAME_BYTES
+    overlap_bytes = min(overlap_bytes, len(current_pcm) - len(current_pcm) % PCM_FRAME_BYTES, len(next_pcm) - len(next_pcm) % PCM_FRAME_BYTES)
+    if overlap_bytes <= 0:
+        return current_pcm, next_pcm
+    count = overlap_bytes // SAMPLE_WIDTH_BYTES
+    left = struct.unpack("<" + "h" * count, current_pcm[-overlap_bytes:])
+    right = struct.unpack("<" + "h" * count, next_pcm[:overlap_bytes])
+    denominator = max(1, count - 1)
+    mixed = [max(-32768, min(32767, round(a * (1 - i / denominator) + b * (i / denominator)))) for i, (a, b) in enumerate(zip(left, right))]
+    blended = struct.pack("<" + "h" * count, *mixed)
+    return current_pcm[:-overlap_bytes] + blended, next_pcm[overlap_bytes:]

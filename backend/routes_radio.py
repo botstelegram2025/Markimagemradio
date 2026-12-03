@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
-from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm_frame, PCM_FRAME_BYTES
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 from radio_clock_policy import should_insert_clock_before_break
 
@@ -902,17 +902,17 @@ PUBLIC_AD_BACKGROUND_GAIN = 0.042
 def public_ad_mix_filter():
     """Keep the music bed behind the voice while raising both channels by 5%."""
     return (
-        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
+        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,loudnorm=I=-16:TP=-1.5:LRA=11,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
         f"[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_BACKGROUND_GAIN:.3f}[bed];"
         "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]"
     )
 
 
-def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
-    """Mix the voice with a quiet background bed, returning the original voice on failure."""
+def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> tuple[bytes, bool]:
+    """Normalize the voice separately, preserve the bed gain, and report normalization state."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg or not voice_data or not background_data:
-        return voice_data
+        return voice_data, False
 
     with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
         root = Path(temp_dir)
@@ -942,10 +942,10 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
             if result.returncode == 0 and output_path.is_file():
                 mixed = output_path.read_bytes()
                 if mixed:
-                    return mixed
+                    return mixed, True
         except (OSError, subprocess.SubprocessError):
             pass
-    return voice_data
+    return voice_data, False
 
 
 MUSIC_FADE_START_OFFSET_SECONDS = 2.0
@@ -1125,6 +1125,22 @@ class PublicRadioBroadcaster:
         self.stopped = False
         self.prefetch_task = None
         self.prefetched_sequence = None
+        self.maintenance_tasks = set()
+
+    async def _complete_music_in_background(self, item):
+        try:
+            await complete_music_playback(item, self.business_id)
+        except Exception as exc:
+            await log_error(
+                "public_radio_music_completion",
+                f"{self.business_id}: {exc}",
+                business_id=self.business_id,
+            )
+
+    def _schedule_music_completion(self, item):
+        task = asyncio.create_task(self._complete_music_in_background(item))
+        self.maintenance_tasks.add(task)
+        task.add_done_callback(self.maintenance_tasks.discard)
 
     async def subscribe(self, public_listener=None):
         queue = asyncio.Queue(maxsize=PUBLIC_STREAM_QUEUE_CHUNKS)
@@ -1186,9 +1202,47 @@ class PublicRadioBroadcaster:
                 "ad_id": None,
                 "background_id": None,
                 "audio_data": None,
+                "audio_normalized": False,
                 "jingle_id": None,
                 "jingle_audio_data": None,
+                "clock_pcm": None,
+                "clock_target_minute": None,
             }
+
+            # A locução do relógio é preparada enquanto a música ainda está no ar.
+            # Assim, a chamada ao TTS não cria uma pausa entre a música e o intervalo.
+            rules = await get_rules(self.business_id)
+            clock_settings = await get_radio_clock_config(self.business_id)
+            interval = radio_ad_interval_settings(rules)
+            ads = [] if rules.get("ads_paused") else await eligible_ads(self.business_id, local_now())
+            ads_due = (
+                int(state.get("songs_since_break", 0) or 0) + 1 >= interval["music_per_interval"]
+                and bool(ads)
+            )
+            clock_due = (
+                clock_settings["enabled"]
+                and clock_settings["voice"].startswith("profile:")
+                and int(state.get("radio_clock_songs_count", 0) or 0) + 1 >= clock_settings["interval_songs"]
+                and ads_due
+            )
+            if clock_due:
+                current = state.get("current") or {}
+                try:
+                    duration = max(0.0, float(current.get("duration") or 0))
+                    started_at = datetime.fromisoformat(current["started_at"])
+                    elapsed = max(0.0, (now() - started_at).total_seconds())
+                    remaining = max(0.0, duration - elapsed)
+                    estimated_end = local_now() + timedelta(seconds=remaining)
+                    prepared["clock_target_minute"] = estimated_end.strftime("%Y%m%d%H%M")
+                    prepared["clock_pcm"] = await prepare_radio_clock_pcm(
+                        self.business_id, target_at=estimated_end
+                    )
+                except Exception as exc:
+                    await log_error(
+                        "radio_clock_prefetch",
+                        f"{self.business_id}: {exc}",
+                        business_id=self.business_id,
+                    )
 
             if jingle_due:
                 selected_jingle = await preview_next_radio_jingle(state, self.business_id)
@@ -1206,14 +1260,12 @@ class PublicRadioBroadcaster:
                         prepared["jingle_id"] = selected_jingle["id"]
                         prepared["jingle_audio_data"] = jingle_data
 
-            rules = await get_rules(self.business_id)
             if rules.get("ads_paused"):
-                return prepared if prepared["jingle_id"] else None
+                return prepared if prepared["jingle_id"] or prepared["clock_pcm"] else None
 
-            ads = await eligible_ads(self.business_id, local_now())
             ad = preview_next_ad(state, ads)
             if not ad:
-                return prepared if prepared["jingle_id"] else None
+                return prepared if prepared["jingle_id"] or prepared["clock_pcm"] else None
 
             prepared["ad_id"] = ad["id"]
             voice_doc = await db.files.find_one(
@@ -1249,9 +1301,10 @@ class PublicRadioBroadcaster:
                         and await public_file_is_playable(background_doc, self.business_id)
                     ):
                         background_data, _background_type = await read_file(background_doc)
-                        prepared_audio = await asyncio.to_thread(
+                        prepared_audio, audio_normalized = await asyncio.to_thread(
                             mix_public_ad_background, voice_data, background_data
                         )
+                        prepared["audio_normalized"] = audio_normalized
 
             prepared["audio_data"] = prepared_audio
             return prepared
@@ -1291,6 +1344,7 @@ class PublicRadioBroadcaster:
             ):
                 # Preserve the prefetched ad audio: it belongs to this same
                 # interval and will be consumed immediately after the jingle.
+                item["_audio_normalized"] = False
                 return prepared["jingle_audio_data"]
 
         if item.get("type") == "ad":
@@ -1301,6 +1355,7 @@ class PublicRadioBroadcaster:
                 and prepared.get("background_id") == expected_background_id
                 and prepared.get("audio_data")
             ):
+                item["_audio_normalized"] = bool(prepared.get("audio_normalized"))
                 self.prefetched_sequence = None
                 return prepared["audio_data"]
             self.prefetched_sequence = None
@@ -1330,9 +1385,10 @@ class PublicRadioBroadcaster:
                 and await public_file_is_playable(background_doc, self.business_id)
             ):
                 background_data, _background_type = await read_file(background_doc)
-                audio_data = await asyncio.to_thread(
+                audio_data, audio_normalized = await asyncio.to_thread(
                     mix_public_ad_background, audio_data, background_data
                 )
+                item["_audio_normalized"] = audio_normalized
         return audio_data
 
     async def prepare_next_audio(self, current_item, ready_event=None):
@@ -1344,7 +1400,24 @@ class PublicRadioBroadcaster:
             if not next_item:
                 return None
             if next_item.get("type") == "radio_clock":
-                # A hora é sintetizada somente quando a música anterior termina.
+                # Recupera a locução já sintetizada durante a música anterior.
+                task = self.prefetch_task
+                self.prefetch_task = None
+                if task is not None:
+                    try:
+                        self.prefetched_sequence = await asyncio.wait_for(
+                            task, timeout=PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS
+                        )
+                    except (asyncio.TimeoutError, Exception):
+                        self.prefetched_sequence = None
+                prepared_clock = self.prefetched_sequence or {}
+                expected_minute = local_now().strftime("%Y%m%d%H%M")
+                if (
+                    prepared_clock.get("clock_pcm")
+                    and prepared_clock.get("clock_target_minute") == expected_minute
+                ):
+                    return next_item, prepared_clock["clock_pcm"]
+                # Se a música atravessou a virada do minuto, gera a hora atual no fallback.
                 return next_item, None
             next_audio = await self.load_item_audio(next_item)
             next_pcm = await decode_to_pcm(
@@ -1352,6 +1425,7 @@ class PublicRadioBroadcaster:
                 music=next_item.get("type") == "music",
                 advertisement=next_item.get("type") == "ad",
                 duration_seconds=next_item.get("duration"),
+                normalize=not bool(next_item.pop("_audio_normalized", False)),
             )
             if not next_pcm:
                 raise RuntimeError("Não foi possível preparar a próxima peça em áudio PCM.")
@@ -1398,6 +1472,7 @@ class PublicRadioBroadcaster:
                                 music=item.get("type") == "music",
                                 advertisement=item.get("type") == "ad",
                                 duration_seconds=item.get("duration"),
+                                normalize=not bool(item.pop("_audio_normalized", False)),
                             )
                     if not pcm_data:
                         raise RuntimeError("Não foi possível decodificar a peça para áudio PCM.")
@@ -1411,32 +1486,74 @@ class PublicRadioBroadcaster:
                             await asyncio.gather(self.prefetch_task, return_exceptions=True)
                         self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
-                    next_ready = asyncio.Event()
-                    next_task = asyncio.create_task(self.prepare_next_audio(item, ready_event=next_ready))
-                    try:
-                        await encoder.write_pcm(pcm_data)
-                        if item.get("type") == "music":
-                            await complete_music_playback(item, self.business_id)
-                    except BaseException:
-                        next_task.cancel()
-                        await asyncio.gather(next_task, return_exceptions=True)
-                        raise
-                    finally:
-                        # A contagem e a seleção do próximo item só começam após o fim real da peça.
-                        next_ready.set()
+                    # Prepare the next item while streaming; hold only the final 1.5s
+                    # so its first frames can be blended without interrupting the timeline.
+                    next_task = asyncio.create_task(self.prepare_next_audio(item))
+                    prepared_holder = {"value": None}
+                    frame_index = 0
+                    total_frames = (len(pcm_data) + PCM_FRAME_BYTES - 1) // PCM_FRAME_BYTES
+                    max_overlap_frames = int(1.5 / 0.02)
+                    hold_from = max(0, total_frames - max_overlap_frames)
+                    overlap_frames = 0
+                    next_frame_index = 0
+
+                    async def blend_transition_frame(frame, _clock):
+                        nonlocal frame_index, overlap_frames, next_frame_index
+                        current_index = frame_index
+                        frame_index += 1
+                        if current_index == hold_from:
+                            try:
+                                prepared_holder["value"] = await next_task
+                            except Exception as exc:
+                                prepared_holder["error"] = exc
+                                return frame
+                            prepared_value = prepared_holder["value"]
+                            if prepared_value:
+                                next_item, next_pcm = prepared_value
+                                pair = (item.get("type"), next_item.get("type"))
+                                seconds = 1.5 if pair == ("music", "music") else 1.0 if pair == ("music", "radio_clock") else 1.2 if pair == ("ad", "music") else 0.0
+                                overlap_frames = min(int(seconds / 0.02), total_frames, len(next_pcm or b"") // PCM_FRAME_BYTES)
+                        if overlap_frames and current_index >= total_frames - overlap_frames:
+                            prepared_value = prepared_holder.get("value")
+                            if prepared_value:
+                                next_pcm = prepared_value[1]
+                                offset = next_frame_index * PCM_FRAME_BYTES
+                                next_frame = next_pcm[offset:offset + PCM_FRAME_BYTES]
+                                next_frame_index += 1
+                                if len(next_frame) == len(frame):
+                                    return crossfade_pcm_frame(
+                                        frame, next_frame,
+                                        current_index - (total_frames - overlap_frames),
+                                        overlap_frames,
+                                    )
+                        return frame
 
                     try:
-                        prepared = await next_task
-                    except Exception as exc:
-                        await log_error(
-                            "public_radio_next_item_prepare",
-                            f"{self.business_id}: {exc}",
-                            business_id=self.business_id,
-                        )
-                        prepared = None
+                        await encoder.write_pcm(pcm_data, before_frame=blend_transition_frame)
+                    except BaseException:
+                        if not next_task.done():
+                            next_task.cancel()
+                            await asyncio.gather(next_task, return_exceptions=True)
+                        raise
+
+                    if item.get("type") == "music":
+                        self._schedule_music_completion(item)
+                    prepared = prepared_holder.get("value")
+                    if prepared is None and not next_task.done():
+                        try:
+                            prepared = await next_task
+                        except Exception as exc:
+                            await log_error("public_radio_next_item_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
+                    elif prepared is None and next_task.done() and not next_task.cancelled():
+                        try:
+                            prepared = next_task.result()
+                        except Exception as exc:
+                            await log_error("public_radio_next_item_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
 
                     if prepared:
-                        item, pcm_data = prepared
+                        next_item, next_pcm = prepared
+                        consumed_bytes = overlap_frames * PCM_FRAME_BYTES
+                        item, pcm_data = next_item, (next_pcm[consumed_bytes:] if next_pcm else None)
                     else:
                         item = await advance(self.business_id, allow_recent_fallback=True)
                         pcm_data = None
