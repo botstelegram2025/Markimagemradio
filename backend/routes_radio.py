@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 
 from music_selection import shuffled_track_ids, take_next_eligible_track
 from background_music_policy import choose_background_track
-from continuous_audio import ContinuousMP3Encoder, decode_to_pcm
+from continuous_audio import ContinuousMP3Encoder, decode_to_pcm, crossfade_pcm_frame, PCM_FRAME_BYTES
 from routes_radio_clock import get_radio_clock_config, prepare_radio_clock_pcm
 from radio_clock_policy import should_insert_clock_before_break
 
@@ -1486,35 +1486,74 @@ class PublicRadioBroadcaster:
                             await asyncio.gather(self.prefetch_task, return_exceptions=True)
                         self.prefetch_task = asyncio.create_task(self.prefetch_next_ad_audio())
 
-                    next_ready = asyncio.Event()
-                    next_task = asyncio.create_task(self.prepare_next_audio(item, ready_event=next_ready))
-                    try:
-                        await encoder.write_pcm(pcm_data)
-                        if item.get("type") == "music":
-                            # Libera a preparação da próxima peça imediatamente ao fim do áudio.
-                            # Métricas e manutenção do histórico rodam fora do caminho crítico.
-                            next_ready.set()
-                            self._schedule_music_completion(item)
-                    except BaseException:
-                        next_task.cancel()
-                        await asyncio.gather(next_task, return_exceptions=True)
-                        raise
-                    finally:
-                        # A seleção continua condicionada ao término real da peça.
-                        next_ready.set()
+                    # Prepare the next item while streaming; hold only the final 1.5s
+                    # so its first frames can be blended without interrupting the timeline.
+                    next_task = asyncio.create_task(self.prepare_next_audio(item))
+                    prepared_holder = {"value": None}
+                    frame_index = 0
+                    total_frames = (len(pcm_data) + PCM_FRAME_BYTES - 1) // PCM_FRAME_BYTES
+                    max_overlap_frames = int(1.5 / 0.02)
+                    hold_from = max(0, total_frames - max_overlap_frames)
+                    overlap_frames = 0
+                    next_frame_index = 0
+
+                    async def blend_transition_frame(frame, _clock):
+                        nonlocal frame_index, overlap_frames, next_frame_index
+                        current_index = frame_index
+                        frame_index += 1
+                        if current_index == hold_from:
+                            try:
+                                prepared_holder["value"] = await next_task
+                            except Exception as exc:
+                                prepared_holder["error"] = exc
+                                return frame
+                            prepared_value = prepared_holder["value"]
+                            if prepared_value:
+                                next_item, next_pcm = prepared_value
+                                pair = (item.get("type"), next_item.get("type"))
+                                seconds = 1.5 if pair == ("music", "music") else 1.0 if pair == ("music", "radio_clock") else 1.2 if pair == ("ad", "music") else 0.0
+                                overlap_frames = min(int(seconds / 0.02), total_frames, len(next_pcm or b"") // PCM_FRAME_BYTES)
+                        if overlap_frames and current_index >= total_frames - overlap_frames:
+                            prepared_value = prepared_holder.get("value")
+                            if prepared_value:
+                                next_pcm = prepared_value[1]
+                                offset = next_frame_index * PCM_FRAME_BYTES
+                                next_frame = next_pcm[offset:offset + PCM_FRAME_BYTES]
+                                next_frame_index += 1
+                                if len(next_frame) == len(frame):
+                                    return crossfade_pcm_frame(
+                                        frame, next_frame,
+                                        current_index - (total_frames - overlap_frames),
+                                        overlap_frames,
+                                    )
+                        return frame
 
                     try:
-                        prepared = await next_task
-                    except Exception as exc:
-                        await log_error(
-                            "public_radio_next_item_prepare",
-                            f"{self.business_id}: {exc}",
-                            business_id=self.business_id,
-                        )
-                        prepared = None
+                        await encoder.write_pcm(pcm_data, before_frame=blend_transition_frame)
+                    except BaseException:
+                        if not next_task.done():
+                            next_task.cancel()
+                            await asyncio.gather(next_task, return_exceptions=True)
+                        raise
+
+                    if item.get("type") == "music":
+                        self._schedule_music_completion(item)
+                    prepared = prepared_holder.get("value")
+                    if prepared is None and not next_task.done():
+                        try:
+                            prepared = await next_task
+                        except Exception as exc:
+                            await log_error("public_radio_next_item_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
+                    elif prepared is None and next_task.done() and not next_task.cancelled():
+                        try:
+                            prepared = next_task.result()
+                        except Exception as exc:
+                            await log_error("public_radio_next_item_prepare", f"{self.business_id}: {exc}", business_id=self.business_id)
 
                     if prepared:
-                        item, pcm_data = prepared
+                        next_item, next_pcm = prepared
+                        consumed_bytes = overlap_frames * PCM_FRAME_BYTES
+                        item, pcm_data = next_item, (next_pcm[consumed_bytes:] if next_pcm else None)
                     else:
                         item = await advance(self.business_id, allow_recent_fallback=True)
                         pcm_data = None

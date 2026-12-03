@@ -216,3 +216,47 @@ class ContinuousMP3Encoder:
                 self.reader_task.cancel()
                 await asyncio.gather(self.reader_task, return_exceptions=True)
             self.reader_task = None
+
+
+def crossfade_pcm_frame(current_frame: bytes, next_frame: bytes, frame_index: int, total_frames: int):
+    """Blend one PCM frame using its position in the complete crossfade window."""
+    import struct
+    if not current_frame or not next_frame or len(current_frame) != len(next_frame):
+        return current_frame
+    if total_frames <= 0:
+        return current_frame
+    samples_per_frame = len(current_frame) // SAMPLE_WIDTH_BYTES
+    left = struct.unpack("<" + "h" * samples_per_frame, current_frame)
+    right = struct.unpack("<" + "h" * samples_per_frame, next_frame)
+    total_samples = samples_per_frame * total_frames
+    denominator = max(1, total_samples - 1)
+    start_sample = max(0, frame_index) * samples_per_frame
+    mixed = []
+    for index, (a, b) in enumerate(zip(left, right)):
+        progress = min(1.0, (start_sample + index) / denominator)
+        value = round(a * (1.0 - progress) + b * progress)
+        mixed.append(max(-32768, min(32767, value)))
+    return struct.pack("<" + "h" * samples_per_frame, *mixed)
+
+
+def crossfade_pcm(current_pcm: bytes, next_pcm: bytes, duration_seconds: float):
+    """Blend the tail of one PCM source with the head of the next."""
+    import struct
+    if not current_pcm or not next_pcm:
+        return current_pcm or b"", next_pcm or b""
+    try:
+        duration = max(0.0, float(duration_seconds))
+    except (TypeError, ValueError):
+        duration = 0.0
+    overlap_bytes = int(duration * PCM_BYTES_PER_SECOND)
+    overlap_bytes -= overlap_bytes % PCM_FRAME_BYTES
+    overlap_bytes = min(overlap_bytes, len(current_pcm) - len(current_pcm) % PCM_FRAME_BYTES, len(next_pcm) - len(next_pcm) % PCM_FRAME_BYTES)
+    if overlap_bytes <= 0:
+        return current_pcm, next_pcm
+    count = overlap_bytes // SAMPLE_WIDTH_BYTES
+    left = struct.unpack("<" + "h" * count, current_pcm[-overlap_bytes:])
+    right = struct.unpack("<" + "h" * count, next_pcm[:overlap_bytes])
+    denominator = max(1, count - 1)
+    mixed = [max(-32768, min(32767, round(a * (1 - i / denominator) + b * (i / denominator)))) for i, (a, b) in enumerate(zip(left, right))]
+    blended = struct.pack("<" + "h" * count, *mixed)
+    return current_pcm[:-overlap_bytes] + blended, next_pcm[overlap_bytes:]
