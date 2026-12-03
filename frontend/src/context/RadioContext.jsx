@@ -117,6 +117,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
   const wantPlay = useRef(false);
   const retries = useRef(0);
   const lastPresenceAt = useRef(0);
+  const liveStreamUrlRef = useRef("");
 
   useEffect(() => {
     if (continuousStream) {
@@ -129,6 +130,7 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       stream.preload = "none";
       stream.crossOrigin = publicToken ? "anonymous" : "use-credentials";
       stream.src = streamUrl;
+      liveStreamUrlRef.current = streamUrl;
       audio.current = stream;
 
       let retryAttempts = 0;
@@ -1033,8 +1035,14 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
       if (!a) return;
       setConn("connecting");
       try {
-        // This is the only play() call for the public stream. The server
-        // handles all playlist changes while this audio source remains fixed.
+        // A pause must never resume a listener's old buffered position.
+        // Recreate the HTTP connection so the server starts this listener at
+        // the current point of the shared live program timeline.
+        a.pause();
+        a.removeAttribute("src");
+        a.load();
+        a.src = liveStreamUrlRef.current;
+        a.load();
         await a.play();
         setConn("live");
         setPlaying(true);
@@ -1097,8 +1105,6 @@ export function RadioProvider({ businessId = null, publicToken = null, sharedStr
 
   const pause = useCallback(() => {
     wantPlay.current = false;
-    if (streamRetryTimerRef.current) window.clearTimeout(streamRetryTimerRef.current);
-    streamRetryTimerRef.current = null;
     audio.current?.pause();
     overlayAudio.current?.pause();
     backgroundAudio.current?.pause();
