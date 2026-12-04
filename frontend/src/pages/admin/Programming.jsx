@@ -25,6 +25,12 @@ export default function Programming() {
   const [driveBusy, setDriveBusy] = useState(false);
   const [driveCount, setDriveCount] = useState(0);
   const [driveLastSync, setDriveLastSync] = useState(null);
+  const [backgroundMix, setBackgroundMix] = useState({
+    pre_roll_seconds: 3,
+    volume_percent: 6,
+    fade_out_seconds: 3,
+  });
+  const [savingBackgroundMix, setSavingBackgroundMix] = useState(false);
   const load = useCallback(async () => {
     const [a, v] = await Promise.all([api.get("/admin/playlists/active"), api.get("/admin/playlists")]);
     setD(a.data);
@@ -42,6 +48,13 @@ export default function Programming() {
         setMusicPerInterval(Number(r.data?.music_per_interval || 1));
         setAdsPerInterval(Number(r.data?.ads_per_interval || 1));
       });
+      api.get("/admin/radio/background-mix-settings", { params: { business_id: biz } }).then(({ data }) => {
+        setBackgroundMix({
+          pre_roll_seconds: Number(data?.pre_roll_seconds ?? 3),
+          volume_percent: Number(data?.volume_percent ?? 6),
+          fade_out_seconds: Number(data?.fade_out_seconds ?? 3),
+        });
+      }).catch((e) => toast.error(errMsg(e)));
       api.get("/admin/music/drive/config", { params: { business_id: biz } }).then(async ({ data }) => {
         setMusicSource(data.source || "vps");
         setDriveUrl(data.folder_url || "");
@@ -58,6 +71,11 @@ export default function Programming() {
     } else {
       setDriveTree([]);
       setSelectedFolders([]);
+      setBackgroundMix({
+        pre_roll_seconds: 3,
+        volume_percent: 6,
+        fade_out_seconds: 3,
+      });
     }
   }, [biz]);
   const saveInterval = async () => {
@@ -74,6 +92,28 @@ export default function Programming() {
       toast.error(errMsg(e));
     } finally {
       setSavingInterval(false);
+    }
+  };
+  const saveBackgroundMix = async () => {
+    if (!biz) return;
+    setSavingBackgroundMix(true);
+    try {
+      const payload = {
+        pre_roll_seconds: Math.max(0, Math.min(15, Number(backgroundMix.pre_roll_seconds) || 0)),
+        volume_percent: Math.max(0, Math.min(100, Number(backgroundMix.volume_percent) || 0)),
+        fade_out_seconds: Math.max(0, Math.min(15, Number(backgroundMix.fade_out_seconds) || 0)),
+      };
+      await api.put(
+        "/admin/radio/background-mix-settings",
+        payload,
+        { params: { business_id: biz } },
+      );
+      setBackgroundMix(payload);
+      toast.success("Fundo musical sincronizado salvo para esta rádio.");
+    } catch (e) {
+      toast.error(errMsg(e));
+    } finally {
+      setSavingBackgroundMix(false);
     }
   };
   const saveDriveSettings = async () => {
@@ -162,6 +202,52 @@ export default function Programming() {
             </label>
           </div>
           <div className="mt-4"><Button onClick={saveInterval} disabled={savingInterval}>{savingInterval ? "Salvando..." : "Salvar configuração desta rádio"}</Button></div>
+        </Panel>
+      )}
+      {role === "superadmin" && biz && (
+        <Panel title="Fundo musical sincronizado nos anúncios (Administrador Master)">
+          <p className="text-sm text-slate-400 mb-4">
+            Estas opções valem para esta rádio. O servidor prepara uma única transmissão com o pré-roll,
+            a locução e os fades; ouvintes públicos e privados recebem exatamente a mesma sequência.
+            O fundo continua respeitando a opção individual de cada anúncio.
+          </p>
+          <div className="grid sm:grid-cols-3 gap-4 max-w-3xl">
+            <label className="text-sm text-slate-300">
+              Entrada antecipada (segundos)
+              <input
+                aria-label="Entrada antecipada do fundo musical"
+                type="number" min="0" max="15"
+                value={backgroundMix.pre_roll_seconds}
+                onChange={(e) => setBackgroundMix((old) => ({ ...old, pre_roll_seconds: e.target.value }))}
+                className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Volume durante a locução (%)
+              <input
+                aria-label="Volume do fundo durante a locução"
+                type="number" min="0" max="100"
+                value={backgroundMix.volume_percent}
+                onChange={(e) => setBackgroundMix((old) => ({ ...old, volume_percent: e.target.value }))}
+                className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+              />
+            </label>
+            <label className="text-sm text-slate-300">
+              Saída antecipada (segundos)
+              <input
+                aria-label="Saída antecipada do fundo musical"
+                type="number" min="0" max="15"
+                value={backgroundMix.fade_out_seconds}
+                onChange={(e) => setBackgroundMix((old) => ({ ...old, fade_out_seconds: e.target.value }))}
+                className="mt-1 w-full rounded-md border border-slate-700 bg-slate-900 px-3 py-2 text-white"
+              />
+            </label>
+          </div>
+          <div className="mt-4">
+            <Button onClick={saveBackgroundMix} disabled={savingBackgroundMix}>
+              {savingBackgroundMix ? "Salvando..." : "Salvar fundo musical desta rádio"}
+            </Button>
+          </div>
         </Panel>
       )}
       {role === "superadmin" && biz && (

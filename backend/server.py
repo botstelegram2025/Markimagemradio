@@ -103,6 +103,7 @@ async def startup():
     await db.users.create_index("email", unique=True)
     await db.users.create_index("id", unique=True)
     await db.businesses.create_index("id", unique=True)
+    await db.radio_background_mix_settings.create_index("business_id", unique=True)
     await db.login_attempts.create_index("identifier")
     await db.password_reset_tokens.create_index("expires_at", expireAfterSeconds=0)
     await db.payment_events.create_index("event_key", unique=True)

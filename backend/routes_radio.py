@@ -50,6 +50,87 @@ def radio_ad_interval_settings(rules):
         "ads_per_interval": normalize_interval_count(rules.get("ads_per_interval", 1)),
     }
 
+DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS = {
+    "pre_roll_seconds": 3,
+    "volume_percent": 6,
+    "fade_out_seconds": 3,
+}
+
+
+def normalize_radio_background_mix_settings(settings):
+    settings = settings or {}
+
+    def bounded_int(key, default, minimum, maximum):
+        try:
+            value = int(settings.get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        return max(minimum, min(maximum, value))
+
+    return {
+        "pre_roll_seconds": bounded_int(
+            "pre_roll_seconds", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["pre_roll_seconds"], 0, 15
+        ),
+        "volume_percent": bounded_int(
+            "volume_percent", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["volume_percent"], 0, 100
+        ),
+        "fade_out_seconds": bounded_int(
+            "fade_out_seconds", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["fade_out_seconds"], 0, 15
+        ),
+    }
+
+
+async def get_radio_background_mix_settings(business_id):
+    stored = await db.radio_background_mix_settings.find_one(
+        {"business_id": business_id}, P
+    ) or {}
+    return {
+        "business_id": business_id,
+        **normalize_radio_background_mix_settings(stored),
+    }
+
+
+@router.get("/admin/radio/background-mix-settings")
+async def radio_background_mix_settings(business_id: str, user=Depends(require_roles(*STAFF))):
+    if not await db.businesses.find_one({"id": business_id}, {"_id": 1}):
+        raise HTTPException(404, "Estabelecimento não encontrado")
+    return await get_radio_background_mix_settings(business_id)
+
+
+@router.put("/admin/radio/background-mix-settings")
+async def save_radio_background_mix_settings(
+    business_id: str, body: dict, user=Depends(require_roles(*STAFF))
+):
+    if not await db.businesses.find_one({"id": business_id}, {"_id": 1}):
+        raise HTTPException(404, "Estabelecimento não encontrado")
+    try:
+        values = {
+            "pre_roll_seconds": int(body.get("pre_roll_seconds", 3)),
+            "volume_percent": int(body.get("volume_percent", 6)),
+            "fade_out_seconds": int(body.get("fade_out_seconds", 3)),
+        }
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Informe valores numéricos válidos")
+    if not 0 <= values["pre_roll_seconds"] <= 15:
+        raise HTTPException(400, "A antecedência de entrada deve estar entre 0 e 15 segundos")
+    if not 0 <= values["volume_percent"] <= 100:
+        raise HTTPException(400, "O volume do fundo deve estar entre 0 e 100 por cento")
+    if not 0 <= values["fade_out_seconds"] <= 15:
+        raise HTTPException(400, "A antecedência de saída deve estar entre 0 e 15 segundos")
+
+    await db.radio_background_mix_settings.update_one(
+        {"business_id": business_id},
+        {"$set": {
+            "business_id": business_id,
+            **values,
+            "updated_at": now_iso(),
+            "updated_by": user["id"],
+        }, "$setOnInsert": {"created_at": now_iso()}},
+        upsert=True,
+    )
+    return await get_radio_background_mix_settings(business_id)
+
+
 async def get_rules(business_id):
     g = await db.programming_rules.find_one({"scope": "global"}, P) or {}
     rules = {**DEFAULT_RULES, **{k: g[k] for k in RULE_KEYS if k in g}}
@@ -853,37 +934,115 @@ def iter_mp3_stream_chunks(data: bytes, target_seconds: float = PUBLIC_STREAM_CH
 
 
 PUBLIC_AD_VOICE_GAIN = 1.05
-PUBLIC_AD_BACKGROUND_GAIN = 0.042
+PUBLIC_AD_BACKGROUND_GAIN = 0.06
 
 
-def public_ad_mix_filter():
-    """Keep the music bed behind the voice while raising both channels by 5%."""
+def public_ad_mix_filter(
+    pre_roll_seconds=3,
+    volume_percent=6,
+    fade_out_seconds=3,
+    voice_duration=30,
+):
+    """Build the single shared ad timeline: bed pre-roll, delayed voice and bed fade-out."""
+    pre_roll = max(0.0, float(pre_roll_seconds or 0))
+    voice_length = max(0.0, float(voice_duration or 0))
+    fade_out = min(max(0.0, float(fade_out_seconds or 0)), voice_length)
+    gain = max(0.0, min(100.0, float(volume_percent))) / 100.0
+    delay_ms = int(round(pre_roll * 1000))
+
+    voice_chain = (
+        "aresample=44100,aformat=channel_layouts=stereo,"
+        f"loudnorm=I=-16:TP=-1.5:LRA=11,volume={PUBLIC_AD_VOICE_GAIN:.3f}"
+    )
+    if delay_ms:
+        voice_chain += f",adelay={delay_ms}|{delay_ms}"
+
+    bed_chain = (
+        "aresample=44100,aformat=channel_layouts=stereo,"
+        f"volume={gain:.3f}"
+    )
+    if pre_roll > 0:
+        bed_chain += f",afade=t=in:st=0:d={pre_roll:.3f}"
+    if fade_out > 0:
+        fade_start = pre_roll + max(0.0, voice_length - fade_out)
+        bed_chain += f",afade=t=out:st={fade_start:.3f}:d={fade_out:.3f}"
+
     return (
-        f"[0:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_VOICE_GAIN:.3f}[voice];"
-        f"[1:a:0]aresample=44100,aformat=channel_layouts=stereo,volume={PUBLIC_AD_BACKGROUND_GAIN:.3f}[bed];"
-        "[voice][bed]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[mix]"
+        f"[0:a:0]{voice_chain}[voice];"
+        f"[1:a:0]{bed_chain}[bed];"
+        "[voice][bed]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0[mix]"
     )
 
 
-def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes:
-    """Mix the voice with a quiet background bed, returning the original voice on failure."""
+def apply_radio_ad_preroll(item, pre_roll_seconds):
+    """Extend the station item duration only when a mixed ad really has a pre-roll."""
+    if not isinstance(item, dict) or item.get("type") != "ad":
+        return 0
+    if item.get("_background_pre_roll_applied"):
+        return 0
+    try:
+        seconds = max(0, int(pre_roll_seconds or 0))
+        duration = max(0.0, float(item.get("duration") or 0))
+    except (TypeError, ValueError):
+        return 0
+    if seconds <= 0:
+        return 0
+    item["duration"] = duration + seconds
+    item["_background_pre_roll_applied"] = True
+    return seconds
+
+
+def mix_public_ad_background(
+    voice_data: bytes,
+    background_data: bytes,
+    *,
+    pre_roll_seconds=3,
+    volume_percent=6,
+    fade_out_seconds=3,
+) -> tuple[bytes, bool]:
+    """Create one MP3 containing the bed pre-roll and the full delayed voice."""
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg or not voice_data or not background_data:
-        return voice_data
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe or not voice_data or not background_data or int(volume_percent) <= 0:
+        return voice_data, False
+
+    pre_roll = max(0, min(15, int(pre_roll_seconds)))
+    fade_out = max(0, min(15, int(fade_out_seconds)))
 
     with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
         root = Path(temp_dir)
-        voice_path = root / "voice.mp3"
-        background_path = root / "background.mp3"
+        voice_path = root / "voice-input"
+        background_path = root / "background-input"
         output_path = root / "mixed.mp3"
         voice_path.write_bytes(voice_data)
         background_path.write_bytes(background_data)
+        try:
+            probe = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", str(voice_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            voice_duration = float(probe.stdout.strip()) if probe.returncode == 0 else 0.0
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+            voice_duration = 0.0
+        if voice_duration <= 0:
+            return voice_data, False
+
+        total_duration = pre_roll + voice_duration
         command = [
             ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", str(voice_path),
             "-stream_loop", "-1", "-i", str(background_path),
-            "-filter_complex", public_ad_mix_filter(),
-            "-map", "[mix]", "-vn", "-ac", "2", "-ar", "44100",
+            "-filter_complex", public_ad_mix_filter(
+                pre_roll, volume_percent, fade_out, voice_duration
+            ),
+            "-map", "[mix]", "-t", f"{total_duration:.3f}",
+            "-vn", "-ac", "2", "-ar", "44100",
             "-c:a", "libmp3lame", "-b:a", "128k",
             "-map_metadata", "-1", "-id3v2_version", "0", "-write_xing", "0",
             "-f", "mp3", str(output_path),
@@ -893,16 +1052,16 @@ def mix_public_ad_background(voice_data: bytes, background_data: bytes) -> bytes
                 command,
                 capture_output=True,
                 text=True,
-                timeout=45,
+                timeout=60,
                 check=False,
             )
             if result.returncode == 0 and output_path.is_file():
                 mixed = output_path.read_bytes()
                 if mixed:
-                    return mixed
+                    return mixed, True
         except (OSError, subprocess.SubprocessError):
             pass
-    return voice_data
+    return voice_data, False
 
 
 MUSIC_FADE_START_OFFSET_SECONDS = 2.0
@@ -1132,6 +1291,7 @@ class PublicRadioBroadcaster:
         """Prepara a próxima vinheta ou anúncio do cliente durante a música atual."""
         try:
             state = await db.radio_states.find_one({"business_id": self.business_id}, P) or {}
+            mix_settings = await get_radio_background_mix_settings(self.business_id)
             if (state.get("current") or {}).get("type") != "music":
                 return None
 
@@ -1143,6 +1303,8 @@ class PublicRadioBroadcaster:
                 "ad_id": None,
                 "background_id": None,
                 "audio_data": None,
+                "audio_normalized": False,
+                "pre_roll_seconds": 0,
                 "jingle_id": None,
                 "jingle_audio_data": None,
             }
@@ -1206,8 +1368,17 @@ class PublicRadioBroadcaster:
                         and await public_file_is_playable(background_doc, self.business_id)
                     ):
                         background_data, _background_type = await read_file(background_doc)
-                        prepared_audio = await asyncio.to_thread(
-                            mix_public_ad_background, voice_data, background_data
+                        prepared_audio, audio_normalized = await asyncio.to_thread(
+                            mix_public_ad_background,
+                            voice_data,
+                            background_data,
+                            pre_roll_seconds=mix_settings["pre_roll_seconds"],
+                            volume_percent=mix_settings["volume_percent"],
+                            fade_out_seconds=mix_settings["fade_out_seconds"],
+                        )
+                        prepared["audio_normalized"] = audio_normalized
+                        prepared["pre_roll_seconds"] = (
+                            mix_settings["pre_roll_seconds"] if audio_normalized else 0
                         )
 
             prepared["audio_data"] = prepared_audio
@@ -1258,6 +1429,8 @@ class PublicRadioBroadcaster:
                 and prepared.get("background_id") == expected_background_id
                 and prepared.get("audio_data")
             ):
+                item["_audio_normalized"] = bool(prepared.get("audio_normalized"))
+                apply_radio_ad_preroll(item, prepared.get("pre_roll_seconds"))
                 self.prefetched_sequence = None
                 return prepared["audio_data"]
             self.prefetched_sequence = None
@@ -1287,9 +1460,18 @@ class PublicRadioBroadcaster:
                 and await public_file_is_playable(background_doc, self.business_id)
             ):
                 background_data, _background_type = await read_file(background_doc)
-                audio_data = await asyncio.to_thread(
-                    mix_public_ad_background, audio_data, background_data
+                mix_settings = await get_radio_background_mix_settings(self.business_id)
+                audio_data, audio_normalized = await asyncio.to_thread(
+                    mix_public_ad_background,
+                    audio_data,
+                    background_data,
+                    pre_roll_seconds=mix_settings["pre_roll_seconds"],
+                    volume_percent=mix_settings["volume_percent"],
+                    fade_out_seconds=mix_settings["fade_out_seconds"],
                 )
+                item["_audio_normalized"] = audio_normalized
+                if audio_normalized:
+                    apply_radio_ad_preroll(item, mix_settings["pre_roll_seconds"])
         return audio_data
 
     async def prepare_next_audio(self, current_item):
