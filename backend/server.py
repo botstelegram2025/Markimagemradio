@@ -102,6 +102,7 @@ async def startup():
     await db.radio_clock_cache.create_index("cache_key", unique=True)
     await db.radio_clock_runs.create_index("event_key", unique=True)
     await db.radio_clock_settings.create_index("business_id", unique=True)
+    await db.radio_background_mix_settings.create_index("business_id", unique=True)
     await db.audio_library.create_index("dedup_key", unique=True, sparse=True)
     await db.audio_library.create_index([("business_id", 1), ("status", 1), ("category", 1)])
     await db.audio_library_jobs.create_index("ad_id", unique=True)
