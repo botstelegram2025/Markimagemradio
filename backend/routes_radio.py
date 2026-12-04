@@ -71,9 +71,15 @@ def normalize_radio_background_mix_settings(settings):
         return max(minimum, min(maximum, value))
 
     return {
-        "pre_roll_seconds": bounded_int("pre_roll_seconds", 3, 0, 15),
-        "volume_percent": bounded_int("volume_percent", 6, 0, 100),
-        "fade_out_seconds": bounded_int("fade_out_seconds", 3, 0, 15),
+        "pre_roll_seconds": bounded_int(
+            "pre_roll_seconds", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["pre_roll_seconds"], 0, 15
+        ),
+        "volume_percent": bounded_int(
+            "volume_percent", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["volume_percent"], 0, 100
+        ),
+        "fade_out_seconds": bounded_int(
+            "fade_out_seconds", DEFAULT_RADIO_BACKGROUND_MIX_SETTINGS["fade_out_seconds"], 0, 15
+        ),
     }
 
 
