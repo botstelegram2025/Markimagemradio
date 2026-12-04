@@ -103,7 +103,7 @@ export default function Programming() {
         volume_percent: Math.max(0, Math.min(100, Number(backgroundMix.volume_percent) || 0)),
         fade_out_seconds: Math.max(0, Math.min(15, Number(backgroundMix.fade_out_seconds) || 0)),
       };
-      const { data } = await api.put(
+      await api.put(
         "/admin/radio/background-mix-settings",
         payload,
         { params: { business_id: biz } },
