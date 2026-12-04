@@ -29,6 +29,7 @@ TESTED_DEFINITIONS = {
     "iter_mp3_stream_chunks",
     "PublicRadioBroadcaster",
     "public_ad_mix_filter",
+    "apply_radio_ad_preroll",
 }
 selected_nodes = [
     node for node in ROUTES_TREE.body
@@ -51,13 +52,14 @@ test_namespace = {
     "PUBLIC_RADIO_PREFETCH_TIMEOUT_SECONDS": 8.0,
     "take_next_eligible_track": take_next_eligible_track,
     "PUBLIC_AD_VOICE_GAIN": 1.05,
-    "PUBLIC_AD_BACKGROUND_GAIN": 0.042,
+    "PUBLIC_AD_BACKGROUND_GAIN": 0.06,
 }
 isolated_module = ast.Module(body=selected_nodes, type_ignores=[])
 exec(compile(isolated_module, str(ROUTES_PATH), "exec"), test_namespace)
 
 PublicRadioBroadcaster = test_namespace["PublicRadioBroadcaster"]
 public_ad_mix_filter = test_namespace["public_ad_mix_filter"]
+apply_radio_ad_preroll = test_namespace["apply_radio_ad_preroll"]
 iter_mp3_stream_chunks = test_namespace["iter_mp3_stream_chunks"]
 strip_mp3_metadata = test_namespace["strip_mp3_metadata"]
 get_radio_broadcaster = test_namespace["get_radio_broadcaster"]
@@ -457,11 +459,35 @@ if __name__ == "__main__":
 
 
 class PublicAdMixGainTests(unittest.TestCase):
-    def test_ad_voice_and_background_gains_are_each_raised_by_five_percent(self):
+    def test_ad_mix_uses_configured_volume_and_one_shared_preroll_timeline(self):
         self.assertEqual(test_namespace["PUBLIC_AD_VOICE_GAIN"], 1.05)
-        self.assertEqual(test_namespace["PUBLIC_AD_BACKGROUND_GAIN"], 0.042)
+        self.assertEqual(test_namespace["PUBLIC_AD_BACKGROUND_GAIN"], 0.06)
         mix_filter = public_ad_mix_filter()
-        self.assertIn("volume=1.050[voice]", mix_filter)
-        self.assertIn("volume=0.042[bed]", mix_filter)
+        self.assertIn("volume=1.050,adelay=3000|3000[voice]", mix_filter)
+        self.assertIn("volume=0.060,afade=t=in:st=0:d=3.000", mix_filter)
+        self.assertIn("afade=t=out:st=30.000:d=3.000", mix_filter)
+        self.assertIn("duration=longest", mix_filter)
         self.assertIn("normalize=0[mix]", mix_filter)
+
+    def test_ad_mix_filter_honors_station_specific_values(self):
+        mix_filter = public_ad_mix_filter(pre_roll_seconds=5, volume_percent=12, fade_out_seconds=2, voice_duration=10)
+        self.assertIn("adelay=5000|5000", mix_filter)
+        self.assertIn("volume=0.120", mix_filter)
+        self.assertIn("afade=t=in:st=0:d=5.000", mix_filter)
+        self.assertIn("afade=t=out:st=13.000:d=2.000", mix_filter)
+
+    def test_preroll_is_added_to_ad_timeline_only_once(self):
+        item = {"type": "ad", "duration": 12}
+        self.assertEqual(apply_radio_ad_preroll(item, 3), 3)
+        self.assertEqual(item["duration"], 15)
+        self.assertEqual(apply_radio_ad_preroll(item, 3), 0)
+        self.assertEqual(item["duration"], 15)
+
+    def test_preroll_does_not_change_music_or_disabled_ads(self):
+        music = {"type": "music", "duration": 120}
+        self.assertEqual(apply_radio_ad_preroll(music, 3), 0)
+        self.assertEqual(music["duration"], 120)
+        ad = {"type": "ad", "duration": 12}
+        self.assertEqual(apply_radio_ad_preroll(ad, 0), 0)
+        self.assertEqual(ad["duration"], 12)
 
