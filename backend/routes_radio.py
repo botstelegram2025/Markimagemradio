@@ -1002,26 +1002,38 @@ def mix_public_ad_background(
 ) -> tuple[bytes, bool]:
     """Create one MP3 containing the bed pre-roll and the full delayed voice."""
     ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg or not voice_data or not background_data or int(volume_percent) <= 0:
-        return voice_data, False
-    try:
-        voice_duration = float(MP3(io.BytesIO(voice_data)).info.length)
-    except Exception:
-        return voice_data, False
-    if voice_duration <= 0:
+    ffprobe = shutil.which("ffprobe")
+    if not ffmpeg or not ffprobe or not voice_data or not background_data or int(volume_percent) <= 0:
         return voice_data, False
 
     pre_roll = max(0, min(15, int(pre_roll_seconds)))
     fade_out = max(0, min(15, int(fade_out_seconds)))
-    total_duration = pre_roll + voice_duration
 
     with tempfile.TemporaryDirectory(prefix="markimagem-live-ad-") as temp_dir:
         root = Path(temp_dir)
-        voice_path = root / "voice.mp3"
-        background_path = root / "background.mp3"
+        voice_path = root / "voice-input"
+        background_path = root / "background-input"
         output_path = root / "mixed.mp3"
         voice_path.write_bytes(voice_data)
         background_path.write_bytes(background_data)
+        try:
+            probe = subprocess.run(
+                [
+                    ffprobe, "-v", "error", "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1", str(voice_path),
+                ],
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            voice_duration = float(probe.stdout.strip()) if probe.returncode == 0 else 0.0
+        except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+            voice_duration = 0.0
+        if voice_duration <= 0:
+            return voice_data, False
+
+        total_duration = pre_roll + voice_duration
         command = [
             ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
             "-i", str(voice_path),
