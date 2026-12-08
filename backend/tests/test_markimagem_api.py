@@ -223,7 +223,7 @@ class TestAds:
 
     def test_v4_emotion_tags_normalize(self, admin):
         r = admin.post(f"{API}/admin/tts/normalize", json={
-            "text": "[ALEGRE] Atenção, clientes! [TOM FORTE] Oferta especial! [SURPRESA]"
+            "text": "[ALEGRE] Atenção, clientes! [TOM FORTE] Oferta especial! [SURPRESA]", "voice": "profile:preview"
         })
         assert r.status_code == 200, r.text
         assert "[happy]" in r.json()["text"]
