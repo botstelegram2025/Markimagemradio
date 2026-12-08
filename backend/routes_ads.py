@@ -348,12 +348,16 @@ async def voices(user=Depends(staff)):
 
 class PreviewIn(BaseModel):
     text: str
+    voice: str = ""
     pronunciations: list[dict] = []
 
 
 @router.post("/admin/tts/normalize")
 async def normalize_preview(body: PreviewIn, user=Depends(staff)):
     t = normalize_text(body.text, body.pronunciations)
+    if body.voice.startswith("profile:"):
+        from tts import normalize_emotion_tags
+        t = normalize_emotion_tags(t)
     return {"text": t, "estimated_duration": estimate_duration(t)}
 
 
