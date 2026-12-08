@@ -105,6 +105,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
   const [busy, setBusy] = useState("");
   const [norm, setNorm] = useState(null);
   const audioRef = useRef(null);
+  const textRef = useRef(null);
   const load = useCallback(async () => {
     const { data } = await api.get(`/admin/ads/${adId}`);
     setAd(data.ad);
@@ -118,6 +119,18 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
   }, [adId, load]);
   if (!adId) return null;
   const set = (k, v) => setAd({ ...ad, [k]: v });
+  const insertEmotionTag = (tag) => {
+    const field = textRef.current;
+    const current = ad.text || "";
+    const start = field?.selectionStart ?? current.length;
+    const end = field?.selectionEnd ?? current.length;
+    const next = `${current.slice(0, start)}${tag} ${current.slice(end)}`;
+    set("text", next);
+    requestAnimationFrame(() => {
+      field?.focus();
+      field?.setSelectionRange(start + tag.length + 1, start + tag.length + 1);
+    });
+  };
   const save = async (silent) => {
     const body = { title: ad.title, business_id: ad.business_id || "", category_id: ad.category_id || "", text: ad.text, start_date: ad.start_date || "", end_date: ad.end_date || "", days: ad.days || [], hour_start: ad.hour_start || "", hour_end: ad.hour_end || "", frequency_per_hour: Number(ad.frequency_per_hour), priority: Number(ad.priority), reason: "Edição no editor" };
     const { data } = await api.patch(`/admin/ads/${ad.id}`, body);
@@ -191,7 +204,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                 </div>
                 <CopyAssistant businessName={ad.business_name} onText={(t) => set("text", t)} />
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>
-                  <Textarea data-testid="ad-text-input" rows={6} value={ad.text} onChange={(e) => set("text", e.target.value)} />
+                  <Textarea ref={textRef} data-testid="ad-text-input" rows={6} value={ad.text} onChange={(e) => set("text", e.target.value)} />
                 </Field>
                 <div className="space-y-2" data-testid="tts-emotion-tags">
                   <p className="text-xs text-muted-foreground">Tags emocionais compatíveis com Eleven v4</p>
@@ -201,10 +214,10 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                       ["Tom forte", "[speaking in a strong, assertive tone]"], ["Confiante", "[confident]"],
                       ["Calmo", "[calm]"], ["Urgente", "[urgent]"], ["Sussurrando", "[whispers]"],
                       ["Gritando", "[shouts]"], ["Rindo", "[laughs]"], ["Suspiro", "[sighs]"],
-                    ].map(([label, tag]) => <button type="button" key={tag} onClick={() => set("text", `${ad.text || ""}${ad.text?.trim() ? " " : ""}${tag} `)}
+                    ].map(([label, tag]) => <button type="button" key={tag} onClick={() => insertEmotionTag(tag)}
                       className="rounded-full border border-border px-2.5 py-1 text-xs hover:bg-secondary" data-testid={`tts-tag-${label.toLowerCase().replace(/\s+/g, "-")}`}>{label}</button>)}
                   </div>
-                  <p className="text-xs text-muted-foreground">Insira a tag no ponto do texto em que deseja mudar a interpretação da voz.</p>
+                  <p className="text-xs text-muted-foreground">Posicione o cursor no texto e toque em uma tag para inseri-la exatamente naquele ponto.</p>
                 </div>
                 <Button type="button" size="sm" variant="ghost" onClick={previewNorm} data-testid="ad-preview-normalized-btn">Ver como será lido</Button>
                 {norm && <p className="text-xs text-slate-300 bg-secondary rounded-lg p-3" data-testid="ad-normalized-text">{norm.text}</p>}
