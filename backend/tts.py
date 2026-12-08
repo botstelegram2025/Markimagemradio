@@ -65,7 +65,7 @@ def normalize_text(text: str, pronunciations: list, speak_prices=True, speak_dat
         t = re.sub(r"(\d+)\s?kg\b", lambda m: f"{_w(int(m.group(1)))} {'quilo' if m.group(1) == '1' else 'quilos'}", t)
     if speak_dates:
         t = re.sub(r"\b(\d{1,2})/(\d{1,2})(?:/\d{2,4})?\b", _date, t)
-    return normalize_emotion_tags(t)
+    return t
 
 
 def apply_pauses(text: str, pause_s: float, provider: str) -> str:
@@ -114,6 +114,7 @@ async def synthesize(text: str, voice: str, speed: float = 1.0, pause_s: float =
             raise ValueError("Clonagem de voz não configurada: informe a chave ElevenLabs em Configurações.")
         from elevenlabs.client import AsyncElevenLabs
         from elevenlabs import VoiceSettings
+        norm = normalize_emotion_tags(norm)
         final = apply_pauses(norm, pause_s, "eleven_v4")
         cli = AsyncElevenLabs(api_key=s["elevenlabs_api_key"], timeout=60)
         # Eleven v4 supports stability and similarity controls, but not style/speed or SSML breaks.
