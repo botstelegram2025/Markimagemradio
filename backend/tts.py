@@ -73,7 +73,7 @@ def apply_pauses(text: str, pause_s: float, provider: str) -> str:
         return text
     # Eleven v4 does not accept SSML break tags; punctuation is interpreted naturally.
     sep = " … " if provider in ("elevenlabs", "eleven_v4") else " ... "
-    return re.sub(r"([.!?])\\s+", r"\\1" + sep, text.strip())
+    return re.sub(r"([.!?])\s+", r"\1" + sep, text.strip())
 
 
 def estimate_duration(text: str, speed: float = 1.0, pause_s: float = 0) -> float:
