@@ -110,7 +110,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
     setAd(data.ad);
     setExtra(data);
     if (data.ad.tts_params) setP((x) => ({ ...x, ...data.ad.tts_params }));
-    setMix((x) => ({ ...x, ...(data.ad.mix_params || {}) }));
+    setMix({ track_id: "", music_volume: 0.8, voice_music_volume: 0.18, fade_in_s: 1, fade_out_s: 1.5, duck_in_s: 0.6, duck_out_s: 0.8, music_start_s: 0, pre_roll_s: 1, post_roll_s: 2, ...(data.ad.mix_params || {}) });
   }, [adId]);
   useEffect(() => {
     if (adId) load();
@@ -273,7 +273,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                 <Panel title="Prévia">
                   {ad.audio_file_id ? <>
                     <audio ref={audioRef} controls src={fileUrl(ad.audio_file_id)} className="w-full" data-testid="ad-audio-preview" />
-                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "upload" ? "Enviado" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
+                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "upload" ? "Enviado" : ad.audio_source === "mix" ? "Mixagem MP3" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
                   </> : <p className="text-sm text-slate-500">Nenhum áudio. Gere ou envie um MP3.</p>}
                 </Panel>
                 <div className="flex flex-wrap gap-2">
