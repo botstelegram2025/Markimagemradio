@@ -54,7 +54,8 @@ def mix_mp3(voice_data: bytes, music_data: bytes, options: dict) -> bytes:
     else:
         duck_expr = (
             f"if(lt(t,{n(voice_start)}),{n(full_volume)},"
-            f"if(lt(t,{n(voice_start + duck_in)}),{lower_start},{n(full_volume)}))"
+            f"if(lt(t,{n(voice_start + duck_in)}),{lower_start},"
+            f"if(lt(t,{n(voice_end)}),{n(voice_volume)},{n(full_volume)})))"
         )
 
     filters = [
