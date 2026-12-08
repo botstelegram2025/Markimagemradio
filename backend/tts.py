@@ -28,7 +28,7 @@ def normalize_emotion_tags(text: str) -> str:
         tag = match.group(1).strip()
         mapped = EMOTION_TAGS.get(tag.casefold())
         return f"[{mapped}]" if mapped else match.group(0)
-    return re.sub(r"\\[([^\\]]+)\\]", replace, text)
+    return re.sub(r"\[([^\]]+)\]", replace, text)
 
 
 def _w(n: int) -> str:
@@ -71,8 +71,9 @@ def normalize_text(text: str, pronunciations: list, speak_prices=True, speak_dat
 def apply_pauses(text: str, pause_s: float, provider: str) -> str:
     if pause_s <= 0:
         return text
-    sep = f' <break time="{min(pause_s, 3):.1f}s" /> ' if provider == "elevenlabs" else " ... "
-    return re.sub(r"([.!?])\s+", r"\1" + sep, text.strip())
+    # Eleven v4 does not accept SSML break tags; punctuation is interpreted naturally.
+    sep = " … " if provider in ("elevenlabs", "eleven_v4") else " ... "
+    return re.sub(r"([.!?])\\s+", r"\\1" + sep, text.strip())
 
 
 def estimate_duration(text: str, speed: float = 1.0, pause_s: float = 0) -> float:
