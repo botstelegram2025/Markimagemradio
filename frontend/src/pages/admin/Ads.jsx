@@ -211,7 +211,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>
                   <Textarea ref={textRef} data-testid="ad-text-input" rows={6} value={ad.text} onChange={(e) => set("text", e.target.value)} />
                 </Field>
-                <div className="space-y-2" data-testid="tts-emotion-tags">
+                {voices.find((v) => v.id === p.voice)?.provider === "elevenlabs" && <div className="space-y-2" data-testid="tts-emotion-tags">
                   <p className="text-xs text-muted-foreground">Tags emocionais compatíveis com Eleven v4</p>
                   <div className="flex flex-wrap gap-1.5">
                     {[
@@ -223,7 +223,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                       className="rounded-full border border-border px-2.5 py-1 text-xs hover:bg-secondary" data-testid={`tts-tag-${label.toLowerCase().replace(/\s+/g, "-")}`}>{label}</button>)}
                   </div>
                   <p className="text-xs text-muted-foreground">Posicione o cursor no texto e toque em uma tag para inseri-la exatamente naquele ponto.</p>
-                </div>
+                </div>}
                 <Button type="button" size="sm" variant="ghost" onClick={previewNorm} data-testid="ad-preview-normalized-btn">Ver como será lido</Button>
                 {norm && <p className="text-xs text-slate-300 bg-secondary rounded-lg p-3" data-testid="ad-normalized-text">{norm.text}</p>}
                 <div className="grid sm:grid-cols-2 gap-4">
