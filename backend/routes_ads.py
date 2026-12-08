@@ -335,8 +335,14 @@ async def upload_ad_audio(aid: str, file: UploadFile = File(...), user=Depends(s
 
 @router.get("/admin/tts/voices")
 async def voices(user=Depends(staff)):
-    s = await get_settings()
-    return {"voices": await voice_options(), "default": s["default_voice"],
+    s = await get_settings(secrets=True)
+    options = await voice_options()
+    default_voice = s["default_voice"]
+    if default_voice.startswith("openai:") and s["elevenlabs_api_key"]:
+        cloned = next((v for v in options if v["provider"] == "elevenlabs" and v["ready"]), None)
+        if cloned:
+            default_voice = cloned["id"]
+    return {"voices": options, "default": default_voice, "elevenlabs_model": "eleven_v4",
             "elevenlabs_configured": bool(s["elevenlabs_api_key"])}
 
 
