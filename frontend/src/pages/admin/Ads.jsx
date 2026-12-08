@@ -117,6 +117,11 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
     if (adId) load();
     else setAd(null);
   }, [adId, load]);
+  useEffect(() => {
+    if (adId && ad && !ad.tts_params?.voice && defaultVoice) {
+      setP((current) => ({ ...current, voice: defaultVoice }));
+    }
+  }, [adId, ad?.id, ad?.tts_params?.voice, defaultVoice]);
   if (!adId) return null;
   const set = (k, v) => setAd({ ...ad, [k]: v });
   const insertEmotionTag = (tag) => {
