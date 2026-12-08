@@ -188,7 +188,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
     onSaved();
   });
   const previewNorm = async () => {
-    const { data } = await api.post("/admin/tts/normalize", { text: ad.text, pronunciations: p.pronunciations });
+    const { data } = await api.post("/admin/tts/normalize", { text: ad.text, voice: p.voice, pronunciations: p.pronunciations });
     setNorm(data);
   };
   const toggleDay = (i) => set("days", (ad.days || []).includes(i) ? ad.days.filter((d) => d !== i) : [...(ad.days || []), i]);
