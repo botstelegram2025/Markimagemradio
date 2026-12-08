@@ -210,7 +210,7 @@ DEFAULT_SETTINGS = {
     "mp_public_key": "",
     "mp_webhook_secret": "",
     "elevenlabs_api_key": "",
-    "elevenlabs_model": "eleven_multilingual_v2",
+    "elevenlabs_model": "eleven_v4",
     "openai_tts_model": "tts-1-hd",
     "default_voice": "openai:onyx",
     "tts_monthly_char_limit_per_client": 20000,

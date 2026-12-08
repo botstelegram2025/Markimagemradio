@@ -12,6 +12,24 @@ MONTHS = ["janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "
 OPENAI_VOICES = ["onyx", "echo", "ash", "sage", "nova", "coral", "shimmer", "alloy", "fable"]
 COST_PER_1K = {"openai:tts-1": 0.015, "openai:tts-1-hd": 0.03, "elevenlabs": 0.30}
 
+EMOTION_TAGS = {
+    "animado": "excited", "animada": "excited", "alegre": "happy", "feliz": "happy",
+    "surpresa": "surprised", "surpreso": "surprised", "tom forte": "speaking in a strong, assertive tone",
+    "voz forte": "speaking in a strong, assertive tone", "confiante": "confident", "calmo": "calm",
+    "sério": "serious", "serio": "serious", "urgente": "urgent", "sussurrando": "whispers",
+    "sussurro": "whispers", "gritando": "shouts", "grito": "shouts", "rindo": "laughs",
+    "risada": "laughs", "suspiro": "sighs", "suspirando": "sighs",
+    "pausa curta": "brief pause", "pausa": "pause", "pausa longa": "long pause",
+}
+
+
+def normalize_emotion_tags(text: str) -> str:
+    def replace(match):
+        tag = match.group(1).strip()
+        mapped = EMOTION_TAGS.get(tag.casefold())
+        return f"[{mapped}]" if mapped else match.group(0)
+    return re.sub(r"\[([^\]]+)\]", replace, text)
+
 
 def _w(n: int) -> str:
     return num2words(n, lang="pt_BR")
@@ -53,7 +71,8 @@ def normalize_text(text: str, pronunciations: list, speak_prices=True, speak_dat
 def apply_pauses(text: str, pause_s: float, provider: str) -> str:
     if pause_s <= 0:
         return text
-    sep = f' <break time="{min(pause_s, 3):.1f}s" /> ' if provider == "elevenlabs" else " ... "
+    # Eleven v4 does not accept SSML break tags; punctuation is interpreted naturally.
+    sep = " … " if provider in ("elevenlabs", "eleven_v4") else " ... "
     return re.sub(r"([.!?])\s+", r"\1" + sep, text.strip())
 
 
@@ -95,13 +114,14 @@ async def synthesize(text: str, voice: str, speed: float = 1.0, pause_s: float =
             raise ValueError("Clonagem de voz não configurada: informe a chave ElevenLabs em Configurações.")
         from elevenlabs.client import AsyncElevenLabs
         from elevenlabs import VoiceSettings
-        final = apply_pauses(norm, pause_s, "elevenlabs")
+        norm = normalize_emotion_tags(norm)
+        final = apply_pauses(norm, pause_s, "eleven_v4")
         cli = AsyncElevenLabs(api_key=s["elevenlabs_api_key"], timeout=60)
-        vs = VoiceSettings(stability=stability, similarity_boost=0.85, style=style, use_speaker_boost=True,
-                           speed=max(0.7, min(1.2, speed)))
+        # Eleven v4 supports stability and similarity controls, but not style/speed or SSML breaks.
+        vs = VoiceSettings(stability=stability, similarity_boost=0.85)
         audio = b""
         async for chunk in cli.text_to_speech.convert(voice_id=prof["elevenlabs_voice_id"], text=final,
-                                                      model_id=s["elevenlabs_model"], voice_settings=vs,
+                                                      model_id="eleven_v4", voice_settings=vs,
                                                       output_format="mp3_44100_128"):
             audio += chunk
         return {"audio": audio, "provider": "elevenlabs", "chars": len(final), "provisional": False,

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import json
 import os
@@ -11,6 +12,7 @@ from core import (db, now_iso, new_id, today_str, require_roles, get_current_use
                   AD_STATUSES, AD_PLAYABLE, store_file, read_file, audit, notify, get_settings, log_error,
                   ROLE_CLIENT)
 from tts import synthesize, record_usage, voice_options, estimate_duration, mp3_duration, normalize_text
+from audio_mix import mix_mp3
 
 router = APIRouter()
 staff = require_roles(*STAFF)
@@ -64,6 +66,18 @@ class GenIn(BaseModel):
     pronunciations: list[dict] = []
     speak_prices: bool = True
     speak_dates: bool = True
+
+class MixIn(BaseModel):
+    track_id: str = Field(min_length=1)
+    music_volume: float = Field(default=0.8, ge=0, le=1)
+    voice_music_volume: float = Field(default=0.18, ge=0, le=1)
+    fade_in_s: float = Field(default=1.0, ge=0, le=10)
+    fade_out_s: float = Field(default=1.5, ge=0, le=10)
+    duck_in_s: float = Field(default=0.6, ge=0, le=5)
+    duck_out_s: float = Field(default=0.8, ge=0, le=5)
+    music_start_s: float = Field(default=0.0, ge=0, le=3600)
+    pre_roll_s: float = Field(default=1.0, ge=0, le=10)
+    post_roll_s: float = Field(default=2.0, ge=0, le=10)
 
 
 class CopyIn(BaseModel):
@@ -263,6 +277,45 @@ async def generate_audio(aid: str, body: GenIn, user=Depends(staff)):
     return {"generation": gen, "ad": await db.ads.find_one({"id": aid}, P)}
 
 
+@router.post("/admin/ads/{aid}/mix")
+async def mix_ad_audio(aid: str, body: MixIn, user=Depends(staff)):
+    ad = await db.ads.find_one({"id": aid}, P)
+    if not ad:
+        raise HTTPException(404, "Anúncio não encontrado")
+    if not ad.get("audio_file_id"):
+        raise HTTPException(400, "Gere ou envie primeiro a locução do anúncio")
+    track = await db.tracks.find_one({"id": body.track_id, "status": "ativa"}, P)
+    if not track:
+        raise HTTPException(404, "Música de fundo não encontrada ou inativa")
+    voice_doc = await db.files.find_one({"id": ad["audio_file_id"], "is_deleted": {"$ne": True}}, P)
+    music_doc = await db.files.find_one({"id": track["file_id"], "is_deleted": {"$ne": True}}, P)
+    if not voice_doc or not music_doc:
+        raise HTTPException(404, "Arquivo de áudio não encontrado")
+    try:
+        voice_data, _ = await read_file(voice_doc)
+        music_data, _ = await read_file(music_doc)
+        mixed = await asyncio.to_thread(mix_mp3, voice_data, music_data, body.model_dump())
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        await log_error("ad_mix", str(e), {"ad_id": aid, "track_id": body.track_id})
+        raise HTTPException(502, "Não foi possível concluir a mixagem. Verifique os arquivos e tente novamente.")
+    file_doc = await store_file("ad_audio", mixed, "audio/mpeg", "mp3", f"{ad['title']}-mix.mp3",
+                                ad.get("business_id"), user["id"])
+    duration = mp3_duration(mixed)
+    before = dict(ad)
+    upd = {"audio_file_id": file_doc["id"], "audio_source": "mix", "duration": duration,
+           "mix_track_id": track["id"], "mix_track_title": track["title"],
+           "mix_params": body.model_dump(), "updated_at": now_iso(), "client_approved_at": None}
+    if ad["status"] in AD_PLAYABLE:
+        upd["status"] = "aguardando_aprovacao"
+    await db.ads.update_one({"id": aid}, {"$set": upd})
+    await add_version(before, {**ad, **upd}, user, "Mixagem com fundo musical")
+    await audit(user, "ad_mix", "ad", aid, {"track_id": track["id"], "track_title": track["title"],
+                                            "duration": duration}, business_id=ad.get("business_id"))
+    return {"ad": await db.ads.find_one({"id": aid}, P), "duration": duration}
+
+
 @router.post("/admin/ads/{aid}/upload-audio")
 async def upload_ad_audio(aid: str, file: UploadFile = File(...), user=Depends(staff)):
     ad = await db.ads.find_one({"id": aid}, P)
@@ -282,19 +335,29 @@ async def upload_ad_audio(aid: str, file: UploadFile = File(...), user=Depends(s
 
 @router.get("/admin/tts/voices")
 async def voices(user=Depends(staff)):
-    s = await get_settings()
-    return {"voices": await voice_options(), "default": s["default_voice"],
+    s = await get_settings(secrets=True)
+    options = await voice_options()
+    default_voice = s["default_voice"]
+    if default_voice.startswith("openai:") and s["elevenlabs_api_key"]:
+        cloned = next((v for v in options if v["provider"] == "elevenlabs" and v["ready"]), None)
+        if cloned:
+            default_voice = cloned["id"]
+    return {"voices": options, "default": default_voice, "elevenlabs_model": "eleven_v4",
             "elevenlabs_configured": bool(s["elevenlabs_api_key"])}
 
 
 class PreviewIn(BaseModel):
     text: str
+    voice: str = ""
     pronunciations: list[dict] = []
 
 
 @router.post("/admin/tts/normalize")
 async def normalize_preview(body: PreviewIn, user=Depends(staff)):
     t = normalize_text(body.text, body.pronunciations)
+    if body.voice.startswith("profile:"):
+        from tts import normalize_emotion_tags
+        t = normalize_emotion_tags(t)
     return {"text": t, "estimated_duration": estimate_duration(t)}
 
 

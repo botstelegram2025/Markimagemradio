@@ -203,6 +203,33 @@ class TestAds:
         r = admin.post(f"{API}/admin/ads/{aid}/status", json={"status": "publicar"})
         assert r.status_code == 200 and r.json()["status"] == "em_veiculacao", r.text
 
+    def test_mix_ad_with_music_bed(self, admin):
+        assert S.get("pkg1") and S["pkg1"].get("track_ids"), "music fixture must be uploaded first"
+        r = admin.post(f"{API}/admin/ads", json={"title": f"TEST_Mix_{RUN}", "text": "Teste de locução para mixagem"})
+        assert r.status_code == 200, r.text
+        aid = r.json()["id"]
+        with open(f"{ASSETS}/Artista Teste - Faixa 2.mp3", "rb") as f:
+            up = admin.post(f"{API}/admin/ads/{aid}/upload-audio",
+                            files={"file": ("voice.mp3", f, "audio/mpeg")})
+        assert up.status_code == 200, up.text
+        mixed = admin.post(f"{API}/admin/ads/{aid}/mix", json={
+            "track_id": S["pkg1"]["track_ids"][0], "music_volume": 0.75, "voice_music_volume": 0.16,
+            "fade_in_s": 0.5, "fade_out_s": 1.0, "duck_in_s": 0.5, "duck_out_s": 0.7,
+            "music_start_s": 1.5, "pre_roll_s": 0.8, "post_roll_s": 1.2,
+        }, timeout=180)
+        assert mixed.status_code == 200, mixed.text
+        assert mixed.json()["ad"]["audio_source"] == "mix"
+        assert mixed.json()["ad"]["audio_file_id"] and mixed.json()["duration"] > 0
+
+    def test_v4_emotion_tags_normalize(self, admin):
+        r = admin.post(f"{API}/admin/tts/normalize", json={
+            "text": "[ALEGRE] Atenção, clientes! [TOM FORTE] Oferta especial! [SURPRESA]", "voice": "profile:preview"
+        })
+        assert r.status_code == 200, r.text
+        assert "[happy]" in r.json()["text"]
+        assert "[speaking in a strong, assertive tone]" in r.json()["text"]
+        assert "[surprised]" in r.json()["text"]
+
     def test_media_isolation_and_range(self, client_a, client_b):
         assert client_b.get(f"{API}/media/{S['ad_file']}").status_code == 403
         r = client_a.get(f"{API}/media/{S['ad_file']}", headers={"Range": "bytes=0-99"})
