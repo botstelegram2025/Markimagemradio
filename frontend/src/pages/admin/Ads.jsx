@@ -63,6 +63,7 @@ function CopyAssistant({ businessName, onText }) {
 
 function TtsControls({ p, setP, voices }) {
   const sel = voices.find((v) => v.id === p.voice);
+  const elevenV4 = sel?.provider === "elevenlabs";
   const setPron = (i, k, v) => setP({ ...p, pronunciations: p.pronunciations.map((x, j) => (j === i ? { ...x, [k]: v } : x)) });
   return (
     <div className="space-y-4">
@@ -72,11 +73,15 @@ function TtsControls({ p, setP, voices }) {
         </NativeSelect>
       </Field>
       {sel?.provisional && <p data-testid="tts-provisional-warning" className="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg p-2">Voz PROVISÓRIA genérica (OpenAI, sotaque não nativo). Não é a voz oficial MarkImagem. Configure a clonagem em Voz oficial.</p>}
-      <Field label={`Velocidade da fala: ${p.speed.toFixed(2)}x`}><Slider data-testid="tts-speed-slider" value={[p.speed * 100]} min={70} max={130} step={5} onValueChange={(v) => setP({ ...p, speed: v[0] / 100 })} /></Field>
-      <Field label={`Pausa entre frases: ${p.pause.toFixed(1)}s`}><Slider data-testid="tts-pause-slider" value={[p.pause * 10]} min={0} max={20} step={1} onValueChange={(v) => setP({ ...p, pause: v[0] / 10 })} /></Field>
-      {sel?.provider === "elevenlabs" && <>
-        <Field label={`Entonação / expressividade: ${p.style.toFixed(2)}`}><Slider value={[p.style * 100]} max={100} step={5} onValueChange={(v) => setP({ ...p, style: v[0] / 100 })} /></Field>
-        <Field label={`Estabilidade: ${p.stability.toFixed(2)}`}><Slider value={[p.stability * 100]} max={100} step={5} onValueChange={(v) => setP({ ...p, stability: v[0] / 100 })} /></Field>
+      {elevenV4 ? <>
+        <div className="rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs" data-testid="tts-eleven-v4-model">
+          <p className="font-semibold">Modelo Eleven v4 ativo</p>
+          <p className="text-muted-foreground mt-1">Interpreta emoções e direção de locução inseridas no texto por tags. Ex.: [excited], [happy], [surprised], [shouts].</p>
+        </div>
+        <Field label={`Estabilidade: ${p.stability.toFixed(2)}`}><Slider data-testid="tts-stability-slider" value={[p.stability * 100]} max={100} step={5} onValueChange={(v) => setP({ ...p, stability: v[0] / 100 })} /></Field>
+      </> : <>
+        <Field label={`Velocidade da fala: ${p.speed.toFixed(2)}x`}><Slider data-testid="tts-speed-slider" value={[p.speed * 100]} min={70} max={130} step={5} onValueChange={(v) => setP({ ...p, speed: v[0] / 100 })} /></Field>
+        <Field label={`Pausa entre frases: ${p.pause.toFixed(1)}s`}><Slider data-testid="tts-pause-slider" value={[p.pause * 10]} min={0} max={20} step={1} onValueChange={(v) => setP({ ...p, pause: v[0] / 10 })} /></Field>
       </>}
       <label className="flex items-center gap-3 text-sm"><Switch checked={p.speak_prices} onCheckedChange={(v) => setP({ ...p, speak_prices: v })} data-testid="tts-speak-prices-switch" />Ler preços e números por extenso (R$ 34,90 → trinta e quatro reais e noventa centavos)</label>
       <label className="flex items-center gap-3 text-sm"><Switch checked={p.speak_dates} onCheckedChange={(v) => setP({ ...p, speak_dates: v })} data-testid="tts-speak-dates-switch" />Ler datas por extenso (25/10 → vinte e cinco de outubro)</label>
@@ -92,10 +97,11 @@ function TtsControls({ p, setP, voices }) {
   );
 }
 
-function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice }) {
+function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice, tracks }) {
   const [ad, setAd] = useState(null);
   const [extra, setExtra] = useState({ versions: [], generations: [] });
   const [p, setP] = useState({ voice: defaultVoice, speed: 1, pause: 0.4, stability: 0.5, style: 0.2, pronunciations: [], speak_prices: true, speak_dates: true });
+  const [mix, setMix] = useState({ track_id: "", music_volume: 0.8, voice_music_volume: 0.18, fade_in_s: 1, fade_out_s: 1.5, duck_in_s: 0.6, duck_out_s: 0.8, music_start_s: 0, pre_roll_s: 1, post_roll_s: 2 });
   const [busy, setBusy] = useState("");
   const [norm, setNorm] = useState(null);
   const audioRef = useRef(null);
@@ -104,6 +110,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
     setAd(data.ad);
     setExtra(data);
     if (data.ad.tts_params) setP((x) => ({ ...x, ...data.ad.tts_params }));
+    setMix((x) => ({ ...x, ...(data.ad.mix_params || {}) }));
   }, [adId]);
   useEffect(() => {
     if (adId) load();
@@ -134,6 +141,16 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
     const { data } = await api.post(`/admin/ads/${ad.id}/generate`, p);
     setAd(data.ad);
     toast.success(data.generation.provisional ? "Áudio gerado com voz PROVISÓRIA" : "Áudio gerado com a voz oficial");
+    load();
+    onSaved();
+    setTimeout(() => audioRef.current?.play().catch(() => {}), 300);
+  });
+  const mixAudio = () => act("mix", async () => {
+    if (!mix.track_id) throw new Error("Selecione uma música para o fundo");
+    await save(true);
+    const { data } = await api.post(`/admin/ads/${ad.id}/mix`, mix);
+    setAd(data.ad);
+    toast.success("Mixagem com fundo musical concluída");
     load();
     onSaved();
     setTimeout(() => audioRef.current?.play().catch(() => {}), 300);
@@ -176,6 +193,19 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                 <Field label="Texto do anúncio" hint={`Duração estimada: ~${Math.round((ad.text || "").split(/\s+/).filter(Boolean).length / 2.6 / p.speed + ((ad.text || "").match(/[.!?]/g) || []).length * p.pause)}s`}>
                   <Textarea data-testid="ad-text-input" rows={6} value={ad.text} onChange={(e) => set("text", e.target.value)} />
                 </Field>
+                <div className="space-y-2" data-testid="tts-emotion-tags">
+                  <p className="text-xs text-muted-foreground">Tags emocionais compatíveis com Eleven v4</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {[
+                      ["Animado", "[excited]"], ["Alegre", "[happy]"], ["Surpresa", "[surprised]"],
+                      ["Tom forte", "[speaking in a strong, assertive tone]"], ["Confiante", "[confident]"],
+                      ["Calmo", "[calm]"], ["Urgente", "[urgent]"], ["Sussurrando", "[whispers]"],
+                      ["Gritando", "[shouts]"], ["Rindo", "[laughs]"], ["Suspiro", "[sighs]"],
+                    ].map(([label, tag]) => <button type="button" key={tag} onClick={() => set("text", `${ad.text || ""}${ad.text?.trim() ? " " : ""}${tag} `)}
+                      className="rounded-full border border-border px-2.5 py-1 text-xs hover:bg-secondary" data-testid={`tts-tag-${label.toLowerCase().replace(/\s+/g, "-")}`}>{label}</button>)}
+                  </div>
+                  <p className="text-xs text-muted-foreground">Insira a tag no ponto do texto em que deseja mudar a interpretação da voz.</p>
+                </div>
                 <Button type="button" size="sm" variant="ghost" onClick={previewNorm} data-testid="ad-preview-normalized-btn">Ver como será lido</Button>
                 {norm && <p className="text-xs text-slate-300 bg-secondary rounded-lg p-3" data-testid="ad-normalized-text">{norm.text}</p>}
                 <div className="grid sm:grid-cols-2 gap-4">
@@ -195,6 +225,49 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice 
                   <div className="flex flex-wrap gap-2 mt-5">
                     <Button data-testid="tts-generate-btn" disabled={!!busy} onClick={generate}>{busy === "gen" ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Wand2 className="w-4 h-4 mr-1" />}{ad.audio_file_id ? "Gerar novamente" : "Gerar áudio"}</Button>
                     <label className="inline-flex"><input type="file" accept=".mp3,audio/mpeg" className="hidden" onChange={upload} data-testid="ad-upload-audio-input" /><span className="inline-flex items-center h-10 px-4 rounded-md bg-secondary text-sm cursor-pointer"><Upload className="w-4 h-4 mr-1" />Enviar MP3</span></label>
+                  </div>
+                </Panel>
+                <Panel title="Mixagem com fundo musical">
+                  <div className="space-y-4">
+                    <Field label="Música de fundo">
+                      <NativeSelect testid="ad-mix-track-select" value={mix.track_id} onChange={(v) => setMix({ ...mix, track_id: v })}>
+                        <option value="">Selecione uma faixa da biblioteca</option>
+                        {tracks.filter((t) => t.status === "ativa").map((t) => <option key={t.id} value={t.id}>{t.artist} — {t.title}</option>)}
+                      </NativeSelect>
+                    </Field>
+                    <div className="grid sm:grid-cols-2 gap-4">
+                      <Field label={`Volume da música fora da locução: ${Math.round(mix.music_volume * 100)}%`}>
+                        <Slider data-testid="ad-mix-volume-slider" value={[mix.music_volume * 100]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, music_volume: v[0] / 100 })} />
+                      </Field>
+                      <Field label={`Volume da música durante a voz: ${Math.round(mix.voice_music_volume * 100)}%`}>
+                        <Slider data-testid="ad-mix-voice-volume-slider" value={[mix.voice_music_volume * 100]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, voice_music_volume: v[0] / 100 })} />
+                      </Field>
+                      <Field label={`Fade in da música: ${mix.fade_in_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-fade-in-slider" value={[mix.fade_in_s * 10]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, fade_in_s: v[0] / 10 })} />
+                      </Field>
+                      <Field label={`Fade out da música: ${mix.fade_out_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-fade-out-slider" value={[mix.fade_out_s * 10]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, fade_out_s: v[0] / 10 })} />
+                      </Field>
+                      <Field label={`Tempo para baixar a música: ${mix.duck_in_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-duck-in-slider" value={[mix.duck_in_s * 10]} min={0} max={50} step={1} onValueChange={(v) => setMix({ ...mix, duck_in_s: v[0] / 10 })} />
+                      </Field>
+                      <Field label={`Tempo para recuperar o volume: ${mix.duck_out_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-duck-out-slider" value={[mix.duck_out_s * 10]} min={0} max={50} step={1} onValueChange={(v) => setMix({ ...mix, duck_out_s: v[0] / 10 })} />
+                      </Field>
+                      <Field label={`Ponto de início da música: ${mix.music_start_s.toFixed(1)}s`}>
+                        <Input data-testid="ad-mix-start-input" type="number" min={0} step={0.5} value={mix.music_start_s} onChange={(e) => setMix({ ...mix, music_start_s: Math.max(0, Number(e.target.value) || 0) })} />
+                      </Field>
+                      <Field label={`Música antes da voz: ${mix.pre_roll_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-preroll-slider" value={[mix.pre_roll_s * 10]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, pre_roll_s: v[0] / 10 })} />
+                      </Field>
+                      <Field label={`Música após a voz: ${mix.post_roll_s.toFixed(1)}s`}>
+                        <Slider data-testid="ad-mix-postroll-slider" value={[mix.post_roll_s * 10]} min={0} max={100} step={1} onValueChange={(v) => setMix({ ...mix, post_roll_s: v[0] / 10 })} />
+                      </Field>
+                    </div>
+                    <p className="text-xs text-muted-foreground">A música começa no ponto escolhido, reduz suavemente durante a locução, recupera o volume no final e encerra com fade out. A mixagem substitui o áudio atual do anúncio, mantendo o MP3 final na prévia.</p>
+                    <Button type="button" data-testid="ad-mix-generate-btn" disabled={!!busy || !ad.audio_file_id || !mix.track_id} onClick={mixAudio}>
+                      {busy === "mix" ? <Loader2 className="w-4 h-4 animate-spin mr-1" /> : <Wand2 className="w-4 h-4 mr-1" />}Gerar mixagem
+                    </Button>
                   </div>
                 </Panel>
                 <Panel title="Prévia">
@@ -240,6 +313,7 @@ export default function Ads() {
   const [clients, setClients] = useState([]);
   const [cats, setCats] = useState([]);
   const [voices, setVoices] = useState({ voices: [], default: "openai:onyx" });
+  const [tracks, setTracks] = useState([]);
   const [edit, setEdit] = useState(null);
   const load = useCallback(() => api.get("/admin/ads", { params: f }).then((r) => setRows(r.data)), [f]);
   useEffect(() => {
@@ -249,6 +323,7 @@ export default function Ads() {
     api.get("/admin/clients").then((r) => setClients(r.data));
     api.get("/categories").then((r) => setCats(r.data));
     api.get("/admin/tts/voices").then((r) => setVoices(r.data));
+    api.get("/admin/music/tracks").then((r) => setTracks(r.data.tracks || []));
   }, []);
   const create = async () => {
     try {
@@ -282,7 +357,7 @@ export default function Ads() {
           </Table>
         )}
       </Panel>
-      <AdEditor adId={edit} onClose={() => setEdit(null)} onSaved={load} clients={clients} cats={cats} voices={voices.voices} defaultVoice={voices.default} />
+      <AdEditor adId={edit} onClose={() => setEdit(null)} onSaved={load} clients={clients} cats={cats} voices={voices.voices} defaultVoice={voices.default} tracks={tracks} />
     </div>
   );
 }
