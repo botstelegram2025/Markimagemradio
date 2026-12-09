@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - recovery/producao-estavel-a1df61a
+      - integracao/producao-a1df61a
   push:
     branches:
       - recovery/producao-estavel-a1df61a
