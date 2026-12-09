@@ -299,7 +299,7 @@ function AdEditor({ adId, onClose, onSaved, clients, cats, voices, defaultVoice,
                 <Panel title="Prévia">
                   {ad.audio_file_id ? <>
                     <audio ref={audioRef} controls src={fileUrl(ad.audio_file_id)} className="w-full" data-testid="ad-audio-preview" />
-                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "video_extract" ? "Extraído de vídeo" : ad.audio_source === "upload" ? "Enviado" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
+                    <p className="text-xs text-slate-400 mt-2">Duração: {ad.duration}s • {ad.audio_source === "video_extract" ? "Extraído de vídeo" : ad.audio_source === "upload" ? "Enviado" : ad.audio_source === "mix" ? "Mixagem com fundo musical" : ad.audio_provisional ? "Voz PROVISÓRIA" : "Voz oficial"}{ad.client_approval_required ? (ad.client_approved_at ? " • Aprovado pelo cliente" : " • Aguardando aprovação do cliente") : ""}</p>
                   </> : <p className="text-sm text-slate-500">Nenhum áudio. Gere ou envie um MP3.</p>}
                 </Panel>
                 <div className="flex flex-wrap gap-2">
